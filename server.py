@@ -4,6 +4,7 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
+from contextlib import asynccontextmanager
 import json
 import threading
 from pathlib import Path
@@ -22,7 +23,13 @@ from reconstructor import load_models, models_ready, reconstruct_house_scene
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
-app = FastAPI(title="SolarTwin 3D Reconstruction Server")
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    threading.Thread(target=load_models, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="SolarTwin 3D Reconstruction Server", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -35,11 +42,6 @@ def _gemini_creds(override_key: str = "", override_model: str = "") -> tuple[str
     key = (override_key or os.environ.get("GEMINI_API_KEY", "")).strip()
     model = (override_model or os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")).strip()
     return key, model
-
-
-@app.on_event("startup")
-def _warmup_models() -> None:
-    threading.Thread(target=load_models, daemon=True).start()
 
 
 @app.get("/api/health")
