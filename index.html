@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SolarTwin — Interactive Rooftop Solar Digital Twin</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }
+</script>
+</head>
+<body>
+<aside id="side">
+  <header>
+    <div class="brand-row">
+      <h1>☀️ SolarTwin</h1>
+      <span id="backend-badge" class="badge">Connecting…</span>
+    </div>
+    <p class="sub">Design, visualize &amp; optimize your home solar array in 3 steps</p>
+  </header>
+
+  <!-- 3-Step Guided Onboarding Progress Bar -->
+  <nav class="wizard-steps" aria-label="Setup steps">
+    <button class="wstep on" data-step="1"><span>1</span>Build Roof</button>
+    <button class="wstep" data-step="2"><span>2</span>Place &amp; Optimize</button>
+    <button class="wstep" data-step="3"><span>3</span>Simulate &amp; Save</button>
+  </nav>
+
+  <!-- STEP 1: Build Your Roof -->
+  <section class="step-pane on" id="step-1">
+    <div class="card">
+      <h3>Upload 1–2 rooftop or house photos</h3>
+      <div class="angle-guide">
+        <div class="ag good">
+          <svg viewBox="0 0 64 40"><rect x="10" y="14" width="44" height="20" rx="2" fill="#233349" stroke="#4ade80" stroke-width="1.5"/><polygon points="8,14 32,4 56,14" fill="#334c6b" stroke="#4ade80" stroke-width="1.5"/><rect x="20" y="9" width="10" height="5" fill="#3b82f6"/></svg>
+          <span>✅ Clear full roof / front view</span>
+        </div>
+        <div class="ag bad">
+          <svg viewBox="0 0 64 40"><rect x="24" y="16" width="46" height="28" fill="#233349" stroke="#f87171" stroke-width="1.5" transform="rotate(-12 32 20)"/><circle cx="14" cy="24" r="11" fill="#1e3a2f" stroke="#f87171" stroke-width="1.2"/></svg>
+          <span>❌ Cropped, blurry, or tree-blocked</span>
+        </div>
+      </div>
+      <label class="drop-multi" id="drop-zone">
+        <span>📷 Click or drop house photos here</span>
+        <small>1–2 clear photos (front, rooftop, or aerial)</small>
+        <input type="file" accept="image/*" id="img-multi" multiple>
+      </label>
+      <div id="photo-list" class="photo-list"></div>
+      <div class="grid2" style="margin-top:8px">
+        <label>Roof style
+          <select id="roof-hint">
+            <option value="auto" selected>Auto-detect</option>
+            <option value="flat">Flat Terrace</option>
+            <option value="gable">Sloped Gable</option>
+            <option value="hip">Sloped Hip</option>
+            <option value="shed">Commercial Shed</option>
+          </select>
+        </label>
+        <label>Width (m) <input id="known-w" type="number" min="0" step="0.5" placeholder="optional"></label>
+      </div>
+      <button id="btn-recon" class="primary">✨ Generate 3D Roof from Photos</button>
+    </div>
+
+    <div class="card">
+      <h3>Or start from a quick roof preset</h3>
+      <div class="preset-grid">
+        <button class="preset-btn" data-preset="terrace">🏢 Flat Terrace</button>
+        <button class="preset-btn" data-preset="sloped">🏡 Sloped Tile Roof</button>
+        <button class="preset-btn" data-preset="shed">🏭 Commercial Shed</button>
+      </div>
+    </div>
+
+    <div id="status" class="status">Ready. Upload a photo or pick a roof preset, then click Next.</div>
+    <div class="step-nav"><button class="primary" data-next="2">Next: Place Panels →</button></div>
+  </section>
+
+  <!-- STEP 2: Place & Optimize Panels -->
+  <section class="step-pane" id="step-2">
+    <div class="card">
+      <h3>Smart panel layout</h3>
+      <p class="hint">Auto-fill empty roof space or find the highest-yield angle in one click.</p>
+      <div class="btnrow">
+        <button id="btn-autofill" class="primary">⚡ Auto-Fill Suggested Panels</button>
+        <button id="btn-opt" class="accent-outline">🎯 Auto-Optimize Tilt &amp; Layout</button>
+      </div>
+      <div class="btnrow" style="margin-top:8px">
+        <button id="btn-add">+ Add Panel</button>
+        <button id="btn-snap" title="Match roof slope">Snap to Roof</button>
+        <button id="btn-all">Select All</button>
+        <button id="btn-undo">Undo</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Direct 3D editing</h3>
+      <p class="hint">Click any <strong>panel, water tank, or tree</strong> in the 3D view to open its quick-edit card, or drag panels — they snap neatly to rows.</p>
+      <div class="btnrow">
+        <button data-mode="translate" class="on">✋ Move Tool</button>
+        <button data-mode="rotate">🔄 Rotate Tool</button>
+      </div>
+    </div>
+
+    <div class="step-nav grid2">
+      <button data-next="1">← Back</button>
+      <button class="primary" data-next="3">Next: Simulate →</button>
+    </div>
+  </section>
+
+  <!-- STEP 3: Simulate & Save -->
+  <section class="step-pane" id="step-3">
+    <div class="card">
+      <h3>Sun, shadows &amp; season</h3>
+      <label class="row-between">
+        <span>Time of day</span>
+        <strong id="time-label">12:00</strong>
+      </label>
+      <input type="range" id="hour" min="6" max="18" step="0.1" value="12">
+      <div class="btnrow">
+        <button id="btn-play">▶ Animate Day</button>
+        <button data-time="9">9 AM</button>
+        <button data-time="12.5">Noon</button>
+        <button data-time="16.5">4:30 PM</button>
+        <button data-time="22">🌙 Night</button>
+      </div>
+
+      <label style="margin-top:8px">Season</label>
+      <div class="season-row">
+        <button class="season-btn on" data-season="summer">☀️ Summer</button>
+        <button class="season-btn" data-season="monsoon">🌧️ Monsoon</button>
+        <button class="season-btn" data-season="winter">❄️ Winter</button>
+      </div>
+      <label class="row" style="margin-top:8px"><input type="checkbox" id="health-tint" checked> Color panels by sun health (Green → Red)</label>
+    </div>
+
+    <div class="card">
+      <h3>Solar savings &amp; insights</h3>
+      <div class="btnrow">
+        <button id="btn-day" class="primary">Run Daily Check</button>
+        <button id="btn-year">Annual Savings</button>
+      </div>
+      <div id="kpi" class="kpi"></div>
+      <div id="insights" class="insights"></div>
+      <canvas id="chart" width="320" height="135"></canvas>
+      <div id="results"></div>
+    </div>
+
+    <div class="step-nav grid2">
+      <button data-next="2">← Back</button>
+      <button id="btn-json-dl" class="primary">💾 Save Project</button>
+    </div>
+  </section>
+
+  <!-- Advanced / Developer Drawer (Hidden by Default) -->
+  <details id="adv-drawer" class="adv-drawer">
+    <summary>⚙️ Advanced / Developer</summary>
+    <div class="grid3">
+      <label>Lat <input id="lat" type="number" step="0.0001"></label>
+      <label>Lon <input id="lon" type="number" step="0.0001"></label>
+      <label>UTC+ <input id="tz" type="number" step="0.25"></label>
+      <label>Eff. <input id="eff" type="number" step="0.01" value="0.20"></label>
+      <label>PR <input id="pr" type="number" step="0.01" value="0.82"></label>
+      <label>Clear <input id="clear" type="number" step="0.05" value="0.80"></label>
+    </div>
+    <label>AI engine
+      <select id="recon-engine">
+        <option value="auto" selected>Gemini Vision AI</option>
+        <option value="local">Local Depth + SegFormer (offline)</option>
+      </select>
+    </label>
+    <label class="row"><input type="checkbox" id="use-tex"> Project top photo onto roof</label>
+    <label class="row"><input type="checkbox" id="use-depth"> Build standalone Depth 3D mesh</label>
+    <label>Gemini key override <input type="password" id="gemini-key" placeholder="Server key active" autocomplete="off"></label>
+    <label>Raw Scene JSON</label>
+    <textarea id="json" spellcheck="false"></textarea>
+    <div class="btnrow">
+      <button id="btn-json-apply">Apply JSON</button>
+      <button id="btn-demo">Reset Demo</button>
+    </div>
+    <input type="date" id="date" style="margin-top:6px">
+    <select id="opt-obj" style="margin-top:6px"><option value="year">Optimize for year</option><option value="day">Optimize for selected day</option></select>
+  </details>
+</aside>
+
+<main id="stage">
+  <video id="ar-video" autoplay playsinline muted></video>
+  <img id="ar-photo" alt="">
+  <canvas id="c"></canvas>
+  <div id="ar-reticle"></div>
+
+  <!-- Live Output Badge -->
+  <div id="live"></div>
+
+  <!-- Floating Click-to-Edit Inspector Card -->
+  <div id="inspector" class="inspector hidden">
+    <div class="insp-head">
+      <strong id="insp-title">Selected Item</strong>
+      <button id="insp-close" title="Deselect">×</button>
+    </div>
+    <div id="insp-panel-fields">
+      <label>Tilt <output id="o-tilt">18</output>°
+        <input type="range" id="s-tilt" min="0" max="45" step="1">
+      </label>
+      <label>Direction (Azimuth) <output id="o-az">180</output>°
+        <div class="dir-pills">
+          <button data-az="0">N</button><button data-az="90">E</button><button data-az="180">S</button><button data-az="270">W</button>
+        </div>
+        <input type="range" id="s-az" min="0" max="360" step="1">
+      </label>
+      <label>Panel Wattage
+        <select id="s-watt">
+          <option value="400">400 W (Residential)</option>
+          <option value="450">450 W (Standard)</option>
+          <option value="540">540 W (High-Output)</option>
+        </select>
+      </label>
+      <div class="btnrow">
+        <button id="btn-dup">Duplicate</button>
+        <button id="btn-del" class="danger">Delete</button>
+      </div>
+    </div>
+    <div id="insp-obj-fields" class="hidden">
+      <label>Height <output id="o-obj-h">5.0</output> m
+        <input type="range" id="s-obj-h" min="1" max="20" step="0.5">
+      </label>
+      <label>Distance from roof <output id="o-obj-d">6.0</output> m
+        <input type="range" id="s-obj-d" min="1" max="25" step="0.5">
+      </label>
+      <div class="btnrow">
+        <button id="btn-obj-del" class="danger">Remove Item</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Street Sightline Preview Controls -->
+  <div id="sightline-bar" class="sightline-bar hidden">
+    <span class="sl-title">Street Sightline Preview</span>
+    <label>Photo ↔ 3D <input type="range" id="sl-opacity" min="0" max="100" value="78"></label>
+    <label>Scale <input type="range" id="sl-scale" min="60" max="160" value="100"></label>
+    <label>Rotate <input type="range" id="sl-rot" min="-180" max="180" value="0"></label>
+    <button id="btn-live-cam">📷 Use Live Camera</button>
+    <button id="btn-sl-exit">Exit Preview</button>
+  </div>
+
+  <!-- Human-Friendly Bottom Navigation + Copilot Bar -->
+  <div id="bottom-dock">
+    <div class="cam-pills">
+      <button data-cam="top" title="2D blueprint view for easy placement">📐 Top-Down Plan</button>
+      <button data-cam="iso" class="on" title="Default 3D isometric roof view">🏠 3D Roof View</button>
+      <button data-cam="sun" title="See the roof exactly from the sun's angle">☀️ Sun's Eye View</button>
+      <button data-cam="reset" title="Recover camera immediately">↺ Reset View</button>
+      <span class="sep"></span>
+      <button data-layer="sightline" title="Align 3D model over your photo or camera">📸 Street Sightline Preview</button>
+      <button data-layer="depth" id="btn-depth-view" class="hidden">Depth 3D</button>
+      <span id="sun-info" class="sun-chip"></span>
+    </div>
+
+    <div id="copilot" class="copilot">
+      <div class="chips">
+        <button class="chip" data-chip="Add 4 more panels on the north side">+ Add 4 panels on north side</button>
+        <button class="chip" data-chip="Make the palm tree 2 meters taller">🌴 Palm tree +2m taller</button>
+        <button class="chip" data-chip="Optimize all panels for maximum yearly output">🎯 Optimize for max yearly output</button>
+      </div>
+      <div class="copilot-input-row">
+        <span class="spark">✨</span>
+        <input id="prompt" placeholder="Ask Copilot: e.g. 'tilt all panels to 15 degrees' or 'move tank to east corner'">
+        <button id="btn-prompt" class="primary">Apply</button>
+      </div>
+    </div>
+  </div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
