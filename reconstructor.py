@@ -1,0 +1,712 @@
+import os
+
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
+import base64
+import io
+import threading
+import time
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image, ImageOps
+from scipy import ndimage
+from transformers import (
+    AutoImageProcessor,
+    AutoModelForDepthEstimation,
+    AutoModelForSemanticSegmentation,
+)
+
+DEPTH_MODEL_ID = "depth-anything/Depth-Anything-V2-Small-hf"
+SEG_MODEL_ID = "nvidia/segformer-b0-finetuned-ade-512-512"
+
+SKY_IDS = {2}
+BUILDING_IDS = {0, 1, 8, 14, 25, 48, 58, 86}
+TREE_IDS = {4, 17, 72}
+GROUND_IDS = {3, 6, 9, 11, 13, 29, 46, 52}
+
+_lock = threading.Lock()
+_models: dict[str, Any] = {}
+
+
+def load_models() -> dict[str, Any]:
+    """Thread-safe lazy loader for Depth Anything V2 Small and SegFormer-B0."""
+    if _models.get("ready"):
+        return _models
+    with _lock:
+        if _models.get("ready"):
+            return _models
+        t0 = time.time()
+        depth_proc = AutoImageProcessor.from_pretrained(DEPTH_MODEL_ID)
+        depth_model = AutoModelForDepthEstimation.from_pretrained(DEPTH_MODEL_ID).eval()
+        seg_proc = AutoImageProcessor.from_pretrained(SEG_MODEL_ID)
+        seg_model = AutoModelForSemanticSegmentation.from_pretrained(SEG_MODEL_ID).eval()
+        _models.update(
+            {
+                "depth_proc": depth_proc,
+                "depth_model": depth_model,
+                "seg_proc": seg_proc,
+                "seg_model": seg_model,
+                "ready": True,
+                "load_sec": round(time.time() - t0, 2),
+            }
+        )
+    return _models
+
+
+def models_ready() -> bool:
+    return bool(_models.get("ready"))
+
+
+def _img_to_b64(img: Image.Image, quality: int = 86) -> str:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=quality)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _arr_to_b64(arr: np.ndarray) -> str:
+    return base64.b64encode(np.ascontiguousarray(arr).tobytes()).decode("ascii")
+
+
+def _resize_max(img: Image.Image, max_side: int = 768) -> Image.Image:
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    w, h = img.size
+    scale = min(1.0, max_side / max(w, h))
+    if scale < 1.0:
+        img = img.resize((max(16, int(round(w * scale))), max(16, int(round(h * scale)))), Image.Resampling.LANCZOS)
+    return img
+
+
+def _rgb_hex(arr_rgb: np.ndarray, default: str) -> str:
+    if len(arr_rgb) < 10:
+        return default
+    med = np.median(arr_rgb, axis=0).astype(int)
+    return "#{:02x}{:02x}{:02x}".format(int(np.clip(med[0], 0, 255)), int(np.clip(med[1], 0, 255)), int(np.clip(med[2], 0, 255)))
+
+
+def infer_depth_and_seg(img: Image.Image) -> tuple[np.ndarray, np.ndarray]:
+    """Run Depth Anything V2 and SegFormer-B0 on a single PIL image."""
+    m = load_models()
+    w, h = img.size
+
+    with torch.no_grad():
+        d_in = m["depth_proc"](images=img, return_tensors="pt")
+        d_raw = m["depth_model"](**d_in).predicted_depth
+        d_up = F.interpolate(d_raw.unsqueeze(1), size=(h, w), mode="bicubic", align_corners=False).squeeze()
+        disp = d_up.cpu().numpy().astype(np.float32)
+
+        s_in = m["seg_proc"](images=img, return_tensors="pt")
+        s_logits = m["seg_model"](**s_in).logits
+        s_up = F.interpolate(s_logits, size=(h, w), mode="bilinear", align_corners=False).squeeze(0)
+        seg = s_up.argmax(dim=0).cpu().numpy().astype(np.int32)
+
+    p2, p98 = np.percentile(disp, [2, 98])
+    disp_norm = np.clip((disp - p2) / max(float(p98 - p2), 1e-5), 0.0, 1.0)
+    return disp_norm, seg
+
+
+def _largest_component(mask: np.ndarray, min_frac: float = 0.015) -> np.ndarray:
+    lbl, n = ndimage.label(mask)
+    if n == 0:
+        return np.zeros_like(mask, dtype=bool)
+    counts = np.bincount(lbl.ravel())
+    counts[0] = 0
+    best = int(counts.argmax())
+    if counts[best] < mask.size * min_frac:
+        return np.zeros_like(mask, dtype=bool)
+    return lbl == best
+
+
+def _detect_panel_mask(arr: np.ndarray) -> np.ndarray:
+    """Detect dark-blue / dark-slate photovoltaic solar panel surfaces."""
+    r, g, b = arr[:, :, 0].astype(np.float32), arr[:, :, 1].astype(np.float32), arr[:, :, 2].astype(np.float32)
+    blue_pv = (b > r + 12) & (b >= g + 3) & (r < 125) & (b < 200)
+    dark_pv = (r < 62) & (g < 74) & (b < 105) & (b >= r + 5)
+    mask = ndimage.binary_opening(blue_pv | dark_pv, iterations=2)
+    mask = ndimage.binary_closing(mask, iterations=2)
+    return mask
+
+
+def _is_rooftop_terrace_photo(arr: np.ndarray, disp: np.ndarray, seg: np.ndarray) -> bool:
+    """Distinguish a photo taken ON a rooftop/terrace from a street-level exterior house photo."""
+    h, _ = disp.shape
+    panel_mask = _detect_panel_mask(arr)
+    panel_frac = float(panel_mask.mean())
+
+    bottom_disp = float(np.median(disp[int(h * 0.72) :, :]))
+    mid_disp = float(np.median(disp[int(h * 0.25) : int(h * 0.55), :]))
+    sky_top = float(np.isin(seg[: int(h * 0.4), :], list(SKY_IDS)).mean())
+    ground_bottom = float(np.isin(seg[int(h * 0.65) :, :], [6, 9, 13, 29]).mean())
+
+    if panel_frac > 0.05 and bottom_disp > mid_disp + 0.12:
+        return True
+    if sky_top > 0.22 and ground_bottom < 0.08 and bottom_disp > 0.58 and mid_disp < 0.38:
+        bot = arr[int(h * 0.78) :, :, :]
+        sat = bot.max(axis=2).astype(np.float32) - bot.min(axis=2).astype(np.float32)
+        if float(np.median(sat)) < 34 and float(np.median(bot)) > 105:
+            return True
+    return False
+
+
+def _classify_view(view_hint: str, arr: np.ndarray, disp: np.ndarray, seg: np.ndarray) -> str:
+    if view_hint and view_hint != "auto":
+        return view_hint
+    sky_frac = float(np.isin(seg, list(SKY_IDS)).mean())
+    ground_frac = float(np.isin(seg, list(GROUND_IDS)).mean())
+    bldg_frac = float(np.isin(seg, list(BUILDING_IDS)).mean())
+    if sky_frac < 0.03 and ground_frac < 0.15 and bldg_frac > 0.25:
+        return "top"
+    if _is_rooftop_terrace_photo(arr, disp, seg):
+        return "rooftop"
+    return "front"
+
+
+def _analyze_roof_silhouette(bldg_mask: np.ndarray, roof_hint: str) -> dict[str, Any]:
+    h, w = bldg_mask.shape
+    ys, xs = np.where(bldg_mask)
+    if len(xs) < 100:
+        return {"type": "gable" if roof_hint == "auto" else roof_hint, "pitch": 20.0, "eave_y": int(h * 0.45), "bbox": [int(w * 0.15), int(h * 0.2), int(w * 0.85), int(h * 0.85)]}
+
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    bw = max(16, x1 - x0)
+    bh = max(16, y1 - y0)
+
+    cols = np.arange(x0 + int(bw * 0.05), max(x0 + int(bw * 0.06) + 1, x1 - int(bw * 0.05)))
+    y_top = np.array([np.where(bldg_mask[:, c])[0].min() if bldg_mask[:, c].any() else y0 for c in cols], dtype=np.float32)
+    y_top = ndimage.median_filter(y_top, size=max(5, len(y_top) // 18))
+
+    y_min = float(y_top.min())
+    y_ends = float(0.5 * (np.percentile(y_top[: max(3, len(y_top) // 8)], 50) + np.percentile(y_top[-max(3, len(y_top) // 8) :], 50)))
+    rise_px = max(0.0, y_ends - y_min)
+    slope_left = float(np.percentile(y_top[: max(3, len(y_top) // 6)], 50))
+    slope_right = float(np.percentile(y_top[-max(3, len(y_top) // 6) :], 50))
+    end_diff = abs(slope_left - slope_right)
+
+    eave_y = int(np.clip(y_ends, y0 + 2, y0 + bh * 0.55))
+    pitch_est = float(np.degrees(np.arctan2(rise_px, max(bw * 0.5, 1.0))))
+    inferred_type = "flat"
+    if rise_px / bh > 0.09 and pitch_est >= 9.0:
+        near_peak = (y_top - y_min) <= max(4.0, rise_px * 0.2)
+        peak_width_frac = float(near_peak.mean())
+        if end_diff > rise_px * 0.75 and peak_width_frac < 0.35:
+            inferred_type = "shed"
+            pitch_est = float(np.degrees(np.arctan2(end_diff, max(bw, 1.0))))
+        elif peak_width_frac > 0.3:
+            inferred_type = "hip"
+        else:
+            inferred_type = "gable"
+    elif end_diff / bh > 0.09:
+        inferred_type = "shed"
+        pitch_est = float(np.degrees(np.arctan2(end_diff, max(bw, 1.0))))
+        eave_y = int(max(slope_left, slope_right))
+
+    final_type = inferred_type if roof_hint == "auto" else roof_hint
+    if final_type == "flat":
+        pitch = 0.0
+        eave_y = y0
+    else:
+        pitch = float(np.clip(pitch_est if pitch_est >= 10.0 else 20.0, 10.0, 40.0))
+
+    return {"type": final_type, "pitch": round(pitch, 1), "eave_y": int(eave_y), "bbox": [x0, y0, x1, y1]}
+
+
+def _split_row_into_panels(row_x0: int, row_x1: int, row_z: float, rx0: int, rx1: int, roof_w: float, start_idx: int) -> list[dict[str, Any]]:
+    """Convert a detected continuous solar array row into aligned individual PV modules."""
+    row_w_m = ((row_x1 - row_x0) / max(1, rx1 - rx0)) * roof_w
+    pw = 1.13
+    gap = 0.06
+    cols = max(1, min(10, int(round(row_w_m / (pw + gap)))))
+    total_w = cols * pw + (cols - 1) * gap
+    row_cx = (((0.5 * (row_x0 + row_x1) - rx0) / max(1, rx1 - rx0)) - 0.5) * roof_w
+    row_cx = float(np.clip(row_cx, -roof_w * 0.45 + total_w * 0.45, roof_w * 0.45 - total_w * 0.45))
+
+    out = []
+    x_left = row_cx - total_w / 2 + pw / 2
+    for c in range(cols):
+        out.append(
+            {
+                "id": f"p{start_idx + c}",
+                "x": round(x_left + c * (pw + gap), 2),
+                "z": round(row_z, 2),
+                "width": pw,
+                "length": 1.95,
+                "tilt": 18,
+                "azimuth": 180,
+            }
+        )
+    return out
+
+
+def _analyze_top_rooftop(top_img: Image.Image, disp: np.ndarray, seg: np.ndarray, known_width: float) -> dict[str, Any]:
+    """Extract roof bounds, individual panel rows, perimeter trees, and obstacles from a top-down view."""
+    arr = np.asarray(top_img)
+    h, w, _ = arr.shape
+
+    # Locate rooftop footprint: non-tree, non-sky main elevated building/terrace mass
+    non_tree = ~np.isin(seg, list(TREE_IDS | SKY_IDS))
+    roof_cand = non_tree & (disp > np.percentile(disp, 32))
+    roof_cand = ndimage.binary_closing(roof_cand, iterations=3)
+    roof_blob = _largest_component(roof_cand, min_frac=0.08)
+
+    if roof_blob.any():
+        ys, xs = np.where(roof_blob)
+        rx0, ry0, rx1, ry1 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+    else:
+        rx0, ry0, rx1, ry1 = int(w * 0.1), int(h * 0.1), int(w * 0.9), int(h * 0.9)
+
+    rbw = max(40, rx1 - rx0)
+    rbh = max(40, ry1 - ry0)
+    roof_w = float(np.clip(known_width if known_width > 1.5 else 10.5, 5.0, 36.0))
+    roof_d = float(np.clip(roof_w * (rbh / rbw), 4.5, 32.0))
+
+    pmask = _detect_panel_mask(arr)
+    inner = np.zeros((h, w), dtype=bool)
+    inner[ry0 + int(rbh * 0.06) : ry1 - int(rbh * 0.06), rx0 + int(rbw * 0.06) : rx1 - int(rbw * 0.06)] = True
+
+    sat = arr.max(axis=2).astype(np.float32) - arr.min(axis=2).astype(np.float32)
+    bright = arr.mean(axis=2)
+    concrete_mask = inner & (~pmask) & (sat < 30) & (bright > 110) & (bright < 238)
+    roof_color = _rgb_hex(arr[concrete_mask], "#d5cdc0")
+
+    # Group panel pixels by horizontal bands (rows)
+    prows = pmask & inner
+    row_proj = prows[ry0:ry1, rx0:rx1].mean(axis=1)
+    active = row_proj > 0.08
+    rlbl, rn = ndimage.label(active)
+    panels: list[dict[str, Any]] = []
+    for k in range(1, rn + 1):
+        rys = np.where(rlbl == k)[0]
+        if len(rys) < max(8, rbh * 0.06):
+            continue
+        y_a, y_b = ry0 + int(rys.min()), ry0 + int(rys.max()) + 1
+        band = prows[y_a:y_b, rx0:rx1]
+        # Split tall merged bands into 2 rows if taller than ~2.6m in world units
+        band_m = ((y_b - y_a) / rbh) * roof_d
+        sub_n = 2 if band_m > 2.8 else 1
+        for si in range(sub_n):
+            sa = y_a + int((si / sub_n) * (y_b - y_a))
+            sb = y_a + int(((si + 1) / sub_n) * (y_b - y_a))
+            sub_band = prows[sa:sb, rx0:rx1]
+            col_proj = sub_band.mean(axis=0) > 0.15
+            if not col_proj.any():
+                continue
+            xs_c = np.where(col_proj)[0]
+            cz = (((0.5 * (sa + sb) - ry0) / rbh) - 0.5) * roof_d
+            panels.extend(_split_row_into_panels(rx0 + int(xs_c.min()), rx0 + int(xs_c.max()), cz, rx0, rx1, roof_w, len(panels) + 1))
+
+    # Perimeter trees outside the rooftop footprint (exact compass positions)
+    trees: list[dict[str, Any]] = []
+    tmask = ndimage.binary_opening(np.isin(seg, list(TREE_IDS)), iterations=2) & (~inner)
+    tlbl, tn = ndimage.label(tmask)
+    for k in range(1, tn + 1):
+        comp = tlbl == k
+        if comp.sum() < h * w * 0.01:
+            continue
+        tys, txs = np.where(comp)
+        wx = (((float(txs.mean()) - rx0) / rbw) - 0.5) * roof_w
+        wz = (((float(tys.mean()) - ry0) / rbh) - 0.5) * roof_d
+        # Push slightly outside parapet so canopies don't clip into terrace
+        if abs(wx) < roof_w * 0.52 and abs(wz) < roof_d * 0.52:
+            if abs(wx) / roof_w > abs(wz) / roof_d:
+                wx = (roof_w * 0.5 + 1.8) * (1 if wx >= 0 else -1)
+            else:
+                wz = (roof_d * 0.5 + 1.8) * (1 if wz >= 0 else -1)
+        rad = float(np.clip(((txs.max() - txs.min()) / rbw) * roof_w * 0.35, 1.3, 3.4))
+        trees.append({"id": f"tree{len(trees) + 1}", "x": round(wx, 2), "z": round(wz, 2), "height": 8.2, "radius": round(rad, 2)})
+        if len(trees) >= 8:
+            break
+
+    # Detect rooftop obstacles (water tank / stairwell) away from panels
+    obstacles: list[dict[str, Any]] = []
+    hi = (disp > np.percentile(disp[inner], 88)) & inner & (~pmask)
+    hi = ndimage.binary_opening(hi, iterations=2)
+    olbl, on = ndimage.label(hi)
+    for k in range(1, on + 1):
+        comp = olbl == k
+        frac = comp.sum() / (h * w)
+        if not (0.006 <= frac <= 0.12):
+            continue
+        oys, oxs = np.where(comp)
+        ox = (((float(oxs.mean()) - rx0) / rbw) - 0.5) * roof_w
+        oz = (((float(oys.mean()) - ry0) / rbh) - 0.5) * roof_d
+        ow = ((oxs.max() - oxs.min()) / rbw) * roof_w
+        od = ((oys.max() - oys.min()) / rbh) * roof_d
+        if min(ow, od) / max(ow, od, 1e-4) > 0.72 and max(ow, od) < 2.2:
+            obstacles.append({"id": f"tank{len(obstacles) + 1}", "type": "water_tank", "x": round(ox, 2), "z": round(oz, 2), "radius": round(max(0.35, 0.25 * (ow + od)), 2), "height": 1.4})
+        else:
+            obstacles.append({"id": f"ob{len(obstacles) + 1}", "type": "stairwell", "x": round(ox, 2), "z": round(oz, 2), "width": round(max(0.6, ow), 2), "depth": round(max(0.6, od), 2), "height": 2.0})
+        if len(obstacles) >= 4:
+            break
+
+    return {
+        "roof_w": round(roof_w, 2),
+        "roof_d": round(roof_d, 2),
+        "roof_color": roof_color,
+        "panels": panels,
+        "trees": trees,
+        "obstacles": obstacles,
+    }
+
+
+def _extract_rooftop_scene_details(img: Image.Image, disp: np.ndarray, seg: np.ndarray, known_width: float) -> dict[str, Any]:
+    """Reconstruct a clean flat-roof house + solar array + surrounding neighborhood from a front/back rooftop photo."""
+    arr = np.asarray(img)
+    h, w, _ = arr.shape
+    panel_mask = _detect_panel_mask(arr)
+
+    fg = disp > 0.52
+    sat = arr.max(axis=2).astype(np.float32) - arr.min(axis=2).astype(np.float32)
+    bright = arr.mean(axis=2)
+    concrete_mask = fg & (~panel_mask) & (sat < 30) & (bright > 120) & (bright < 238)
+    roof_color = _rgb_hex(arr[concrete_mask], "#d5cdc0")
+
+    lbl, n_comp = ndimage.label(panel_mask)
+    panel_boxes = []
+    for k in range(1, n_comp + 1):
+        comp = lbl == k
+        if comp.sum() < h * w * 0.008:
+            continue
+        ys, xs = np.where(comp)
+        panel_boxes.append((int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()), float(np.median(disp[comp]))))
+
+    roof_w = float(np.clip(known_width if known_width > 1.5 else 10.5, 5.0, 36.0))
+    roof_d = float(np.clip(roof_w * 0.82, 5.0, 30.0))
+    bldg_h = 6.5
+
+    panels: list[dict[str, Any]] = []
+    if panel_boxes:
+        main_box = max(panel_boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+        span_frac = (main_box[2] - main_box[0]) / w
+        cols = int(np.clip(round(span_frac * 6.5), 3, 7))
+        rows = 2 if len(panel_boxes) >= 2 or (main_box[3] - main_box[1]) / h > 0.2 else 1
+        pw, gap = 1.13, 0.06
+        total_w = cols * pw + (cols - 1) * gap
+        x_left = -total_w / 2 + pw / 2
+        z_rows = [-1.15, 1.35] if rows == 2 else [0.3]
+        for rz in z_rows:
+            for ci in range(cols):
+                panels.append({"id": f"p{len(panels) + 1}", "x": round(x_left + ci * (pw + gap), 2), "z": round(rz, 2), "width": pw, "length": 1.95, "tilt": 18, "azimuth": 180})
+    else:
+        for rz in (-1.15, 1.35):
+            for ci in range(5):
+                panels.append({"id": f"p{len(panels) + 1}", "x": round(-2.38 + ci * 1.19, 2), "z": rz, "width": 1.13, "length": 1.95, "tilt": 18, "azimuth": 180})
+
+    trees = _extract_horizon_trees(seg, roof_w, roof_d, bldg_h)
+    neighbors = _extract_neighbor_buildings(seg, disp, roof_w, roof_d, bldg_h)
+
+    return {
+        "roof": {
+            "type": "flat",
+            "width": round(roof_w, 2),
+            "depth": round(roof_d, 2),
+            "buildingHeight": bldg_h,
+            "pitch": 0.0,
+            "ridgeAxis": "x",
+            "parapetHeight": 0.9,
+            "parapetThickness": 0.24,
+            "wallColor": "#e6dfd1",
+            "roofColor": roof_color,
+            "groundColor": "#6a8458",
+        },
+        "obstacles": [],
+        "trees": trees,
+        "neighbors": neighbors,
+        "hardware": [{"id": "inv1", "type": "inverter", "wall": "east", "offset": 0.25}],
+        "panels": panels,
+        "textures": {},
+    }
+
+
+def _extract_horizon_trees(seg: np.ndarray, roof_w: float, roof_d: float, bldg_h: float) -> list[dict[str, Any]]:
+    h, w = seg.shape
+    tmask = ndimage.binary_opening(np.isin(seg, list(TREE_IDS)), iterations=2)
+    lbl, n = ndimage.label(tmask)
+    trees = []
+    for k in range(1, n + 1):
+        comp = lbl == k
+        if comp.sum() < h * w * 0.008:
+            continue
+        ys, xs = np.where(comp)
+        cx_norm = (float(xs.mean()) / w) - 0.5
+        wx = float(np.clip(cx_norm * roof_w * 2.1, -roof_w * 1.35, roof_w * 1.35))
+        wz = -roof_d * 0.5 - 3.6 - abs(cx_norm) * 2.5
+        th = float(np.clip(bldg_h + 2.0 + ((ys.max() - ys.min()) / h) * 8.0, 5.5, 13.0))
+        rad = float(np.clip(((xs.max() - xs.min()) / w) * roof_w * 0.65, 1.4, 3.6))
+        trees.append({"id": f"tree{len(trees) + 1}", "x": round(wx, 2), "z": round(wz, 2), "height": round(th, 2), "radius": round(rad, 2)})
+        if len(trees) >= 6:
+            break
+    return trees
+
+
+def _extract_neighbor_buildings(seg: np.ndarray, disp: np.ndarray, roof_w: float, roof_d: float, bldg_h: float) -> list[dict[str, Any]]:
+    h, w = seg.shape
+    far_bldg = np.isin(seg, list(BUILDING_IDS)) & (disp < 0.36)
+    far_bldg = ndimage.binary_opening(far_bldg, iterations=2)
+    lbl, n = ndimage.label(far_bldg)
+    neighbors = []
+    for k in range(1, n + 1):
+        comp = lbl == k
+        if comp.sum() < h * w * 0.012:
+            continue
+        ys, xs = np.where(comp)
+        cx_norm = (float(xs.mean()) / w) - 0.5
+        nx = float(np.clip(cx_norm * roof_w * 2.6, -roof_w * 1.6, roof_w * 1.6))
+        nz = -roof_d * 0.5 - 7.5 - (0.36 - float(np.median(disp[comp]))) * 18.0
+        nw = float(np.clip(((xs.max() - xs.min()) / w) * roof_w * 1.4, 4.0, 12.0))
+        nd = float(np.clip(nw * 0.75, 4.0, 9.0))
+        nh = float(np.clip(bldg_h * 0.85 + ((ys.max() - ys.min()) / h) * 4.0, 4.0, 9.5))
+        neighbors.append({"id": f"nb{len(neighbors) + 1}", "x": round(nx, 2), "z": round(nz, 2), "width": round(nw, 2), "depth": round(nd, 2), "height": round(nh, 2)})
+        if len(neighbors) >= 5:
+            break
+    return neighbors
+
+
+def _extract_trees(seg: np.ndarray, disp: np.ndarray, bldg_bbox: list[int], roof_w: float, roof_d: float, bldg_h: float) -> list[dict[str, Any]]:
+    h, w = seg.shape
+    tmask = ndimage.binary_opening(np.isin(seg, list(TREE_IDS)), iterations=2)
+    if tmask.mean() < 0.008:
+        return []
+
+    x0, _, x1, y1 = bldg_bbox
+    bx_mid = 0.5 * (x0 + x1)
+    bw = max(20, x1 - x0)
+    bh = max(20, y1 - bldg_bbox[1])
+
+    bmask = np.isin(seg, list(BUILDING_IDS))
+    bldg_disp = float(np.median(disp[bmask])) if bmask.any() else 0.5
+
+    lbl, n = ndimage.label(tmask)
+    trees = []
+    for k in range(1, n + 1):
+        comp = lbl == k
+        if comp.sum() < h * w * 0.008:
+            continue
+        ys, xs = np.where(comp)
+        tx_mid = float(xs.mean())
+        t_disp = float(np.median(disp[comp]))
+        wx = ((tx_mid - bx_mid) / bw) * roof_w * 1.25
+        wz = (roof_d * 0.65) - (t_disp - bldg_disp) * 14.0
+        if abs(wx) < roof_w * 0.65 and abs(wz) < roof_d * 0.65:
+            wx = (roof_w * 0.72 + 2.0) * (1.0 if wx >= 0 else -1.0)
+        wx = float(np.clip(wx, -roof_w * 1.8, roof_w * 1.8))
+        wz = float(np.clip(wz, -roof_d * 1.6, roof_d * 1.6))
+        tree_h = float(np.clip(((ys.max() - ys.min()) / bh) * bldg_h * 1.05, 3.0, 15.0))
+        radius = float(np.clip(((xs.max() - xs.min()) / bw) * roof_w * 0.45, 1.1, 3.8))
+        trees.append({"id": f"tree{len(trees) + 1}", "x": round(wx, 2), "z": round(wz, 2), "height": round(tree_h, 2), "radius": round(radius, 2)})
+        if len(trees) >= 7:
+            break
+    return trees
+
+
+def build_depth_mesh(
+    img: Image.Image,
+    disp: np.ndarray,
+    seg: np.ndarray,
+    view: str,
+    roof_w: float,
+    roof_d: float,
+    bldg_h: float,
+    grid_w: int = 128,
+) -> dict[str, Any]:
+    iw, ih = img.size
+    grid_h = max(32, int(round(grid_w * ih / iw)))
+
+    d_grid = np.asarray(Image.fromarray(disp).resize((grid_w, grid_h), Image.Resampling.BILINEAR), dtype=np.float32)
+    sky_grid = np.asarray(Image.fromarray(np.isin(seg, list(SKY_IDS)).astype(np.uint8) * 255).resize((grid_w, grid_h), Image.Resampling.NEAREST)) > 127
+    d_smooth = ndimage.gaussian_filter(d_grid, sigma=0.6)
+
+    z_cam = 5.0 + (1.0 - d_smooth) * 18.0
+    focal = 1.05
+    u = np.linspace(0.0, 1.0, grid_w, dtype=np.float32)
+    v = np.linspace(0.0, 1.0, grid_h, dtype=np.float32)
+    uu, vv = np.meshgrid(u, v)
+
+    X = (uu - 0.5) * (z_cam / focal)
+    Y = (0.5 - vv) * (ih / iw) * (z_cam / focal)
+    Z = -z_cam + 12.0
+
+    valid = ~sky_grid
+    if valid.any():
+        Y = Y - float(np.percentile(Y[valid], 2)) - bldg_h
+
+    positions = np.stack([X, Y, Z], axis=-1).reshape(-1, 3).astype(np.float32)
+    uvs = np.stack([uu, 1.0 - vv], axis=-1).reshape(-1, 2).astype(np.float32)
+
+    idx_list: list[int] = []
+    for r in range(grid_h - 1):
+        for c in range(grid_w - 1):
+            a = r * grid_w + c
+            b = a + 1
+            d = (r + 1) * grid_w + c
+            e = d + 1
+            if not (sky_grid[r, c] or sky_grid[r, c + 1] or sky_grid[r + 1, c]):
+                if max(abs(d_smooth[r, c] - d_smooth[r, c + 1]), abs(d_smooth[r, c] - d_smooth[r + 1, c]), abs(d_smooth[r, c + 1] - d_smooth[r + 1, c])) < 0.055:
+                    idx_list.extend([a, d, b])
+            if not (sky_grid[r, c + 1] or sky_grid[r + 1, c] or sky_grid[r + 1, c + 1]):
+                if max(abs(d_smooth[r, c + 1] - d_smooth[r + 1, c]), abs(d_smooth[r + 1, c] - d_smooth[r + 1, c + 1]), abs(d_smooth[r, c + 1] - d_smooth[r + 1, c + 1])) < 0.055:
+                    idx_list.extend([b, d, e])
+    indices = np.array(idx_list, dtype=np.uint32)
+
+    normals = np.zeros_like(positions, dtype=np.float32)
+    if len(indices) >= 3:
+        tris = indices.reshape(-1, 3)
+        v0, v1, v2 = positions[tris[:, 0]], positions[tris[:, 1]], positions[tris[:, 2]]
+        fn = np.cross(v1 - v0, v2 - v0)
+        np.add.at(normals, tris[:, 0], fn)
+        np.add.at(normals, tris[:, 1], fn)
+        np.add.at(normals, tris[:, 2], fn)
+        lens = np.linalg.norm(normals, axis=1, keepdims=True)
+        normals = np.divide(normals, np.maximum(lens, 1e-6), out=np.zeros_like(normals))
+
+    tex_img = img.resize((768, max(64, int(round(768 * ih / iw)))), Image.Resampling.LANCZOS)
+    return {
+        "view": view,
+        "vertexCount": int(positions.shape[0]),
+        "triangleCount": int(len(indices) // 3),
+        "positions": _arr_to_b64(positions),
+        "normals": _arr_to_b64(normals),
+        "uvs": _arr_to_b64(uvs),
+        "indices": _arr_to_b64(indices),
+        "texture": _img_to_b64(tex_img, quality=84),
+    }
+
+
+def reconstruct_house_scene(
+    uploads: list[tuple[str, bytes, str]],
+    known_width: float = 0.0,
+    roof_hint: str = "auto",
+    include_depth_mesh: bool = False,
+) -> dict[str, Any]:
+    """AI Depth + Segmentation -> Multi-View Fused 3D House & Solar Digital Twin."""
+    t_start = time.time()
+    analyzed = []
+    assigned_views: set[str] = set()
+    fallback_order = ["front", "side", "top", "back", "angle"]
+
+    for filename, raw_bytes, view_hint in uploads:
+        pil_img = _resize_max(Image.open(io.BytesIO(raw_bytes)), max_side=768)
+        arr = np.asarray(pil_img)
+        disp, seg = infer_depth_and_seg(pil_img)
+        view = _classify_view(view_hint, arr, disp, seg)
+        if view_hint == "auto" and view in assigned_views and view != "rooftop":
+            view = next((cand for cand in fallback_order if cand not in assigned_views), "angle")
+        assigned_views.add(view)
+        analyzed.append({"filename": filename, "view": view, "img": pil_img, "arr": arr, "disp": disp, "seg": seg})
+
+    by_view = {a["view"]: a for a in analyzed}
+    rooftop_view = by_view.get("rooftop") or by_view.get("back")
+    top_view = by_view.get("top")
+
+    # Fuse rooftop + top views when available (most faithful rooftop solar twin)
+    if rooftop_view or (top_view and roof_hint in ("auto", "flat")):
+        base_img = rooftop_view or top_view
+        scene_data = _extract_rooftop_scene_details(base_img["img"], base_img["disp"], base_img["seg"], known_width)
+        if top_view:
+            top_info = _analyze_top_rooftop(top_view["img"], top_view["disp"], top_view["seg"], known_width)
+            scene_data["roof"]["width"] = top_info["roof_w"]
+            scene_data["roof"]["depth"] = top_info["roof_d"]
+            scene_data["roof"]["roofColor"] = top_info["roof_color"]
+            if top_info["panels"]:
+                scene_data["panels"] = top_info["panels"]
+            if top_info["trees"]:
+                scene_data["trees"] = top_info["trees"]
+            if top_info["obstacles"]:
+                scene_data["obstacles"] = top_info["obstacles"]
+
+        depth_meshes = [build_depth_mesh(analyzed[0]["img"], analyzed[0]["disp"], analyzed[0]["seg"], analyzed[0]["view"], scene_data["roof"]["width"], scene_data["roof"]["depth"], scene_data["roof"]["buildingHeight"])] if include_depth_mesh else []
+        elapsed = round(time.time() - t_start, 2)
+        scene_data["name"] = "Reconstructed Rooftop Twin"
+        scene_data["depthMeshes"] = depth_meshes
+        scene_data["meta"] = {
+            "elapsedSec": elapsed,
+            "views": [a["view"] for a in analyzed],
+            "models": [DEPTH_MODEL_ID, SEG_MODEL_ID],
+            "notes": f"Reconstructed 3D rooftop twin ({elapsed}s): {scene_data['roof']['width']}×{scene_data['roof']['depth']} m, {len(scene_data['panels'])} panels, {len(scene_data['trees'])} trees, {len(scene_data['neighbors'])} neighbors.",
+        }
+        return scene_data
+
+    # Exterior house reconstruction (front/side/back/angle)
+    primary = by_view.get("front") or by_view.get("angle") or by_view.get("side") or analyzed[0]
+    bldg_mask = _largest_component(np.isin(primary["seg"], list(BUILDING_IDS)), min_frac=0.03)
+    sil = _analyze_roof_silhouette(bldg_mask, roof_hint)
+    x0, y0, x1, y1 = sil["bbox"]
+    bw_px = max(20, x1 - x0)
+    wall_h_px = max(20, y1 - sil["eave_y"])
+
+    roof_w = float(np.clip(known_width if known_width > 1.5 else 10.5, 4.5, 36.0))
+    bldg_h = float(np.clip(roof_w * (wall_h_px / bw_px), 3.2, 16.0))
+
+    if "side" in by_view:
+        sb = _largest_component(np.isin(by_view["side"]["seg"], list(BUILDING_IDS)), min_frac=0.03)
+        ssil = _analyze_roof_silhouette(sb, roof_hint)
+        sx0, _, sx1, sy1 = ssil["bbox"]
+        roof_d = float(np.clip(bldg_h * (max(20, sx1 - sx0) / max(20, sy1 - ssil["eave_y"])), 4.5, 32.0))
+    else:
+        roof_d = float(np.clip(roof_w * 0.78, 4.5, 28.0))
+
+    wall_zone = bldg_mask.copy()
+    wall_zone[: sil["eave_y"], :] = False
+    wall_color = _rgb_hex(primary["arr"][wall_zone], "#e4dccb")
+
+    roof_zone = bldg_mask.copy()
+    roof_zone[sil["eave_y"] :, :] = False
+    roof_color = _rgb_hex(primary["arr"][roof_zone], "#8c5442" if sil["type"] != "flat" else "#d5cdc0")
+
+    gmask = np.isin(primary["seg"], list(GROUND_IDS))
+    ground_color = _rgb_hex(primary["arr"][gmask], "#6a8458")
+
+    trees: list[dict[str, Any]] = []
+    for a in analyzed:
+        for tr in _extract_trees(a["seg"], a["disp"], sil["bbox"], roof_w, roof_d, bldg_h):
+            if not any(abs(tr["x"] - ex["x"]) < 1.8 and abs(tr["z"] - ex["z"]) < 1.8 for ex in trees):
+                tr["id"] = f"tree{len(trees) + 1}"
+                trees.append(tr)
+            if len(trees) >= 7:
+                break
+
+    panels: list[dict[str, Any]] = []
+    pitch = sil["pitch"] if sil["type"] != "flat" else 18.0
+    cols = max(2, min(5, int((roof_w - 1.4) / 1.25)))
+    x0_arr = -0.5 * (cols - 1) * 1.2
+    for z_pos in ([0.26 * roof_d] if sil["type"] in ("gable", "hip") else [-0.15 * roof_d, 0.22 * roof_d]):
+        for c_idx in range(cols):
+            panels.append({"id": f"p{len(panels) + 1}", "x": round(x0_arr + c_idx * 1.2, 2), "z": round(z_pos, 2), "width": 1.13, "length": 1.95, "tilt": round(pitch, 1), "azimuth": 180})
+
+    neighbors = _extract_neighbor_buildings(primary["seg"], primary["disp"], roof_w, roof_d, bldg_h)
+    depth_meshes = [build_depth_mesh(primary["img"], primary["disp"], primary["seg"], primary["view"], roof_w, roof_d, bldg_h)] if include_depth_mesh else []
+    elapsed = round(time.time() - t_start, 2)
+
+    return {
+        "name": "Reconstructed House Twin",
+        "roof": {
+            "type": sil["type"],
+            "width": round(roof_w, 2),
+            "depth": round(roof_d, 2),
+            "buildingHeight": round(bldg_h, 2),
+            "pitch": sil["pitch"],
+            "ridgeAxis": "x",
+            "parapetHeight": 0.9 if sil["type"] == "flat" else 0.0,
+            "parapetThickness": 0.24,
+            "wallColor": wall_color,
+            "roofColor": roof_color,
+            "groundColor": ground_color,
+        },
+        "obstacles": [],
+        "trees": trees,
+        "neighbors": neighbors,
+        "hardware": [],
+        "panels": panels,
+        "textures": {},
+        "depthMeshes": depth_meshes,
+        "meta": {
+            "elapsedSec": elapsed,
+            "views": [a["view"] for a in analyzed],
+            "models": [DEPTH_MODEL_ID, SEG_MODEL_ID],
+            "notes": f"Reconstructed 3D house ({elapsed}s): {sil['type']} roof ({sil['pitch']}°), {len(trees)} trees, {len(neighbors)} nearby buildings, {len(panels)} panels.",
+        },
+    }
