@@ -99,6 +99,24 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(text[s : e + 1])
 
 
+def _post_gemini(model: str, api_key: str, payload: dict[str, Any], timeout: float = 90.0) -> tuple[dict[str, Any], str]:
+    """Post a generateContent request, falling back to gemini-3.5-flash-lite if primary returns 404/503."""
+    candidates = [model] + ([m for m in ("gemini-3.5-flash-lite",) if m != model])
+    last_err = ""
+    for candidate in candidates:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate}:generateContent?key={api_key}"
+        try:
+            resp = httpx.post(url, json=payload, timeout=timeout)
+            if resp.status_code == 200:
+                return resp.json(), candidate
+            last_err = f"Gemini API {resp.status_code}: {resp.text[:350]}"
+            if resp.status_code not in (404, 503):
+                break
+        except httpx.TimeoutException as exc:
+            last_err = f"Gemini timeout on {candidate}: {exc}"
+    raise RuntimeError(last_err or "Gemini request failed")
+
+
 def reconstruct_with_gemini(
     uploads: list[tuple[str, bytes, str]],
     api_key: str,
@@ -129,11 +147,7 @@ def reconstruct_with_gemini(
             "maxOutputTokens": 8192,
         },
     }
-    resp = httpx.post(url, json=payload, timeout=90.0)
-    if resp.status_code != 200:
-        raise RuntimeError(f"Gemini API {resp.status_code}: {resp.text[:350]}")
-
-    data = resp.json()
+    data, used_model = _post_gemini(model, api_key, payload, timeout=90.0)
     cands = data.get("candidates") or []
     if not cands:
         raise RuntimeError(f"Gemini returned no candidates: {json.dumps(data)[:300]}")
@@ -158,8 +172,8 @@ def reconstruct_with_gemini(
     scene["meta"] = {
         "elapsedSec": elapsed,
         "provider": "gemini",
-        "models": [model],
-        "notes": f"Gemini Vision ({model}, {elapsed}s): {scene.get('notes', '')}",
+        "models": [used_model],
+        "notes": f"Gemini Vision ({used_model}, {elapsed}s): {scene.get('notes', '')}",
     }
     return scene
 
@@ -178,14 +192,10 @@ def edit_scene_with_gemini(
         f"Current scene JSON:\n{json.dumps(scene_ctx)}\n\n"
         'Reply with ONLY valid JSON: {"message": "<short summary>", "roof": {...optional...}, "obstacles": [...optional...], "trees": [...optional...], "panels": [...full updated panel list...]}'
     )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json", "maxOutputTokens": 4096},
     }
-    resp = httpx.post(url, json=payload, timeout=45.0)
-    if resp.status_code != 200:
-        raise RuntimeError(f"Gemini API {resp.status_code}: {resp.text[:300]}")
-    data = resp.json()
+    data, _ = _post_gemini(model, api_key, payload, timeout=45.0)
     text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"] if not p.get("thought"))
     return _extract_json(text)
