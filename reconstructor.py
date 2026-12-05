@@ -1,3 +1,5 @@
+"""Offline photo-to-3D rooftop reconstruction using Depth Anything V2 and SegFormer-B0."""
+
 import os
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -153,6 +155,7 @@ def _is_rooftop_terrace_photo(arr: np.ndarray, disp: np.ndarray, seg: np.ndarray
 
 
 def _classify_view(view_hint: str, arr: np.ndarray, disp: np.ndarray, seg: np.ndarray) -> str:
+    """Resolve photo camera angle ('top', 'rooftop', or 'front') when view_hint is 'auto'."""
     if view_hint and view_hint != "auto":
         return view_hint
     sky_frac = float(np.isin(seg, list(SKY_IDS)).mean())
@@ -166,6 +169,7 @@ def _classify_view(view_hint: str, arr: np.ndarray, disp: np.ndarray, seg: np.nd
 
 
 def _analyze_roof_silhouette(bldg_mask: np.ndarray, roof_hint: str) -> dict[str, Any]:
+    """Classify exterior roof shape ('flat', 'gable', 'hip', or 'shed') and pitch from building mask."""
     h, w = bldg_mask.shape
     ys, xs = np.where(bldg_mask)
     if len(xs) < 100:
