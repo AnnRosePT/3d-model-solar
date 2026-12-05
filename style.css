@@ -48,6 +48,7 @@ input[type=checkbox]{width:auto}
 input[type=file]{display:none}
 button{cursor:pointer;width:auto;background:#1c2736;transition:border-color .15s,background .15s}
 button:hover{border-color:var(--acc2)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
 button.primary{background:var(--acc);color:#1a1200;border-color:var(--acc);font-weight:700;width:100%}
 button.accent-outline{border-color:var(--acc);color:#ffd27d;width:100%;font-weight:600}
 button.danger{border-color:#7f2b2b;color:#fca5a5;background:#2a1416}
