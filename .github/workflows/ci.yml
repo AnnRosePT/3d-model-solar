@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check JavaScript syntax
+        run: node --check app.js
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install lightweight test deps
+        run: python -m pip install --upgrade pip && pip install pytest fastapi httpx python-multipart python-dotenv pillow numpy scipy
+      - name: Verify frontend DOM integrity and Python compilation
+        run: |
+          python -m py_compile server.py reconstructor.py gemini_reconstruct.py
+          pytest tests/test_frontend_integrity.py
