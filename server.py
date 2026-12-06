@@ -56,6 +56,18 @@ def health() -> dict:
     }
 
 
+@app.get("/api/presets")
+def list_presets() -> dict:
+    """Return metadata for quick-start roof templates."""
+    return {
+        "presets": [
+            {"id": "terrace", "label": "Flat Terrace", "roofType": "flat", "defaultPanels": 8},
+            {"id": "sloped", "label": "Sloped Tile Roof", "roofType": "gable", "defaultPanels": 4},
+            {"id": "shed", "label": "Commercial Shed", "roofType": "shed", "defaultPanels": 18},
+        ]
+    }
+
+
 @app.post("/api/reconstruct")
 async def reconstruct_endpoint(
     photos: List[UploadFile] = File(...),

@@ -30,3 +30,11 @@ def test_prompt_requires_instruction() -> None:
     client = TestClient(server.app)
     res = client.post("/api/prompt", json={"instruction": "", "scene": {}})
     assert res.status_code == 400
+
+
+def test_presets_endpoint() -> None:
+    client = TestClient(server.app)
+    res = client.get("/api/presets")
+    assert res.status_code == 200
+    ids = [p["id"] for p in res.json()["presets"]]
+    assert ids == ["terrace", "sloped", "shed"]
