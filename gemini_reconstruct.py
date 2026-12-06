@@ -117,6 +117,22 @@ def _post_gemini(model: str, api_key: str, payload: dict[str, Any], timeout: flo
     raise RuntimeError(last_err or "Gemini request failed")
 
 
+def _sanitize_scene(scene: dict[str, Any], known_width: float = 0.0, roof_hint: str = "auto") -> dict[str, Any]:
+    """Ensure required scene collections and bounded roof fields exist on Gemini output."""
+    roof = scene.setdefault("roof", {})
+    if not isinstance(roof, dict):
+        roof = {}
+        scene["roof"] = roof
+    if known_width and known_width > 1.0:
+        roof["width"] = round(float(known_width), 2)
+    if roof_hint and roof_hint != "auto":
+        roof["type"] = roof_hint
+    for key in ("wings", "openings", "obstacles", "hardware", "trees", "neighbors", "panels"):
+        if not isinstance(scene.get(key), list):
+            scene[key] = []
+    return scene
+
+
 def reconstruct_with_gemini(
     uploads: list[tuple[str, bytes, str]],
     api_key: str,
@@ -138,7 +154,6 @@ def reconstruct_with_gemini(
         constraints.append(f"User specified roof type: {roof_hint}.")
     parts.append({"text": RECON_PROMPT + ("\n\nUSER CONSTRAINTS:\n" + "\n".join(constraints) if constraints else "")})
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
     payload = {
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {
@@ -152,21 +167,9 @@ def reconstruct_with_gemini(
     if not cands:
         raise RuntimeError(f"Gemini returned no candidates: {json.dumps(data)[:300]}")
     text = "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", []) if not p.get("thought"))
-    scene = _extract_json(text)
+    scene = _sanitize_scene(_extract_json(text), known_width=known_width, roof_hint=roof_hint)
 
     elapsed = round(time.time() - t0, 2)
-    scene.setdefault("roof", {})
-    if known_width and known_width > 1.0:
-        scene["roof"]["width"] = round(float(known_width), 2)
-    if roof_hint and roof_hint != "auto":
-        scene["roof"]["type"] = roof_hint
-    scene.setdefault("wings", [])
-    scene.setdefault("openings", [])
-    scene.setdefault("obstacles", [])
-    scene.setdefault("hardware", [])
-    scene.setdefault("trees", [])
-    scene.setdefault("neighbors", [])
-    scene.setdefault("panels", [])
     scene["textures"] = {}
     scene["depthMeshes"] = []
     scene["meta"] = {
