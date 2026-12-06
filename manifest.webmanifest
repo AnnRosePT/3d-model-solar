@@ -1,0 +1,15 @@
+{
+  "name": "SolarTwin — Rooftop Solar Digital Twin",
+  "short_name": "SolarTwin",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f141b",
+  "theme_color": "#f5a623",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
