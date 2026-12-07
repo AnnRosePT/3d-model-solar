@@ -38,3 +38,22 @@ def test_sanitize_scene_fills_defaults_and_applies_constraints() -> None:
     assert s["roof"]["type"] == "gable"
     assert s["panels"] == []
     assert s["trees"] == []
+
+
+def test_sanitize_scene_preserves_indoor_and_cleans_cables() -> None:
+    s = G._sanitize_scene(
+        {
+            "environmentType": "indoor_room",
+            "roof": {"type": "flat"},
+            "cables": [
+                {"points": [[0, 0, 0], [1, 0.1, 2]], "color": "#b91c1c"},
+                {"points": [[0, 0, 0]]},
+                "invalid",
+            ],
+        },
+        roof_hint="gable",
+    )
+    assert s["environmentType"] == "indoor_room"
+    assert s["roof"]["type"] == "flat"
+    assert len(s["cables"]) == 1
+    assert s["cables"][0]["color"] == "#b91c1c"
