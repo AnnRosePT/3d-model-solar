@@ -107,6 +107,23 @@ def _post_gemini(model: str, api_key: str, payload: dict[str, Any], timeout: flo
     raise RuntimeError(last_err or "Gemini request failed")
 
 
+def _clean_cables(raw_cables: Any) -> list[dict[str, Any]]:
+    """Filter and normalize 3D cable waypoint lists."""
+    if not isinstance(raw_cables, list):
+        return []
+    cleaned = []
+    for cb in raw_cables:
+        if not isinstance(cb, dict):
+            continue
+        pts = cb.get("points")
+        if not isinstance(pts, list) or len(pts) < 2:
+            continue
+        valid_pts = [[float(p[0]), float(p[1]), float(p[2])] for p in pts if isinstance(p, (list, tuple)) and len(p) >= 3]
+        if len(valid_pts) >= 2:
+            cleaned.append({"points": valid_pts, "color": str(cb.get("color") or "#18181b")})
+    return cleaned
+
+
 def _sanitize_scene(scene: dict[str, Any], known_width: float = 0.0, roof_hint: str = "auto") -> dict[str, Any]:
     """Ensure required scene collections and bounded fields exist on Gemini output."""
     env = scene.get("environmentType")
@@ -123,6 +140,7 @@ def _sanitize_scene(scene: dict[str, Any], known_width: float = 0.0, roof_hint: 
     for key in ("wings", "openings", "obstacles", "hardware", "props", "cables", "trees", "neighbors", "panels"):
         if not isinstance(scene.get(key), list):
             scene[key] = []
+    scene["cables"] = _clean_cables(scene.get("cables"))
     return scene
 
 
