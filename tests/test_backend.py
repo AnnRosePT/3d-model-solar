@@ -38,3 +38,22 @@ def test_presets_endpoint() -> None:
     assert res.status_code == 200
     ids = [p["id"] for p in res.json()["presets"]]
     assert ids == ["terrace", "sloped", "shed"]
+
+
+def test_version_endpoint() -> None:
+    client = TestClient(server.app)
+    res = client.get("/api/version")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["name"] == "SolarTwin"
+    assert "indoor_room" in body["environments"]
+
+
+def test_reconstruct_rejects_empty_file_bytes() -> None:
+    client = TestClient(server.app)
+    res = client.post(
+        "/api/reconstruct",
+        files=[("photos", ("empty.jpg", b"", "image/jpeg"))],
+        data={"views": "not-json"},
+    )
+    assert res.status_code == 400
