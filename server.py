@@ -68,6 +68,16 @@ def list_presets() -> dict:
     }
 
 
+@app.get("/api/version")
+def version_info() -> dict:
+    """Return application version and supported environment types."""
+    return {
+        "name": "SolarTwin",
+        "version": "0.3.0",
+        "environments": ["indoor_room", "rooftop", "exterior_house", "ground_field"],
+    }
+
+
 @app.post("/api/reconstruct")
 async def reconstruct_endpoint(
     photos: List[UploadFile] = File(...),
