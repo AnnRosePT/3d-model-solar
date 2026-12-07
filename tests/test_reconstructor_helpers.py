@@ -70,3 +70,26 @@ def test_is_rooftop_terrace_photo_heuristic() -> None:
     seg = np.full((100, 120), 1, dtype=np.int32)
     seg[:30, :] = 2  # sky
     assert R._is_rooftop_terrace_photo(arr, disp, seg) is True
+
+
+def test_indoor_room_classification_and_extraction() -> None:
+    from PIL import Image
+
+    arr = np.full((100, 120, 3), 215, dtype=np.uint8)
+    arr[65:, :] = [180, 155, 120]  # floor tone
+    disp = np.linspace(0.25, 0.85, 100, dtype=np.float32)[:, None] * np.ones((1, 120), dtype=np.float32)
+    seg = np.full((100, 120), 0, dtype=np.int32)  # walls
+    seg[:18, :] = 5   # ceiling
+    seg[65:, :] = 3   # floor
+    seg[22:60, 4:24] = 8    # window on left wall
+    seg[30:72, 78:94] = 14  # door
+    seg[55:80, 42:62] = 19  # chair
+    seg[45:72, 26:40] = 17  # potted plant
+
+    assert R._classify_view("auto", arr, disp, seg) == "indoor_room"
+    scene = R._extract_indoor_scene(Image.fromarray(arr), disp, seg)
+    assert scene["environmentType"] == "indoor_room"
+    assert any(o["kind"] == "window" and o["wall"] == "west" for o in scene["openings"])
+    assert any(o["kind"] == "door" for o in scene["openings"])
+    types = {p["type"] for p in scene["props"]}
+    assert {"chair", "potted_plant"}.issubset(types)

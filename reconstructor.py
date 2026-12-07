@@ -31,6 +31,30 @@ BUILDING_IDS = {0, 1, 8, 14, 25, 48, 58, 86}
 TREE_IDS = {4, 17, 72}
 GROUND_IDS = {3, 6, 9, 11, 13, 29, 46, 52}
 
+INDOOR_FLOOR_ID = 3
+INDOOR_CEIL_ID = 5
+INDOOR_WALL_ID = 0
+INDOOR_WIN_ID = 8
+INDOOR_DOOR_IDS = {14, 58}
+OUTDOOR_NATURAL_GROUND_IDS = {9, 11, 13, 29, 46}
+INDOOR_PROP_MAP = {
+    7: "bed",
+    10: "cabinet",
+    15: "table",
+    17: "potted_plant",
+    19: "chair",
+    23: "sofa",
+    30: "chair",
+    33: "desk",
+    36: "lamp",
+    41: "power_station",
+    43: "board",
+    56: "table",
+    64: "table",
+    75: "chair",
+    144: "board",
+}
+
 _lock = threading.Lock()
 _models: dict[str, Any] = {}
 
@@ -154,10 +178,29 @@ def _is_rooftop_terrace_photo(arr: np.ndarray, disp: np.ndarray, seg: np.ndarray
     return False
 
 
+def _is_indoor_room_photo(seg: np.ndarray) -> bool:
+    """Detect interior rooms/halls from ADE20K ceiling, floor, wall, and furniture classes."""
+    sky_frac = float(np.isin(seg, list(SKY_IDS)).mean())
+    nat_ground = float(np.isin(seg, list(OUTDOOR_NATURAL_GROUND_IDS)).mean())
+    if sky_frac > 0.04 or nat_ground > 0.04:
+        return False
+    floor_frac = float((seg == INDOOR_FLOOR_ID).mean())
+    ceil_frac = float((seg == INDOOR_CEIL_ID).mean())
+    wall_frac = float((seg == INDOOR_WALL_ID).mean())
+    prop_frac = float(np.isin(seg, list(INDOOR_PROP_MAP.keys())).mean())
+    return (
+        ceil_frac > 0.015
+        or (prop_frac > 0.025 and (floor_frac > 0.03 or wall_frac > 0.06))
+        or (floor_frac > 0.08 and wall_frac > 0.12)
+    )
+
+
 def _classify_view(view_hint: str, arr: np.ndarray, disp: np.ndarray, seg: np.ndarray) -> str:
-    """Resolve photo camera angle ('top', 'rooftop', or 'front') when view_hint is 'auto'."""
+    """Resolve photo camera angle ('indoor_room', 'top', 'rooftop', or 'front')."""
     if view_hint and view_hint != "auto":
         return view_hint
+    if _is_indoor_room_photo(seg):
+        return "indoor_room"
     sky_frac = float(np.isin(seg, list(SKY_IDS)).mean())
     ground_frac = float(np.isin(seg, list(GROUND_IDS)).mean())
     bldg_frac = float(np.isin(seg, list(BUILDING_IDS)).mean())
@@ -166,6 +209,195 @@ def _classify_view(view_hint: str, arr: np.ndarray, disp: np.ndarray, seg: np.nd
     if _is_rooftop_terrace_photo(arr, disp, seg):
         return "rooftop"
     return "front"
+
+
+def _extract_indoor_scene(
+    img: Image.Image,
+    disp: np.ndarray,
+    seg: np.ndarray,
+    known_width: float = 0.0,
+) -> dict[str, Any]:
+    """Build an indoor room/hall 3D environment with cutout openings and segmented props."""
+    arr = np.asarray(img.convert("RGB"))
+    h, w = seg.shape
+
+    floor_mask = seg == INDOOR_FLOOR_ID
+    wall_mask = seg == INDOOR_WALL_ID
+    floor_frac = float(floor_mask.mean())
+    room_w = round(float(known_width), 2) if known_width > 2.0 else (10.5 if floor_frac > 0.25 else 7.6)
+    room_d = 9.0 if floor_frac > 0.25 else 6.6
+    room_h = 4.0 if (seg == INDOOR_CEIL_ID).mean() > 0.06 or room_w >= 9.5 else 3.3
+
+    wall_color = _rgb_hex(arr[wall_mask], "#e6dcc8") if wall_mask.any() else "#e6dcc8"
+    floor_color = _rgb_hex(arr[floor_mask], "#b99d79") if floor_mask.any() else "#b99d79"
+
+    openings: list[dict[str, Any]] = []
+    min_open_px = max(24, int(0.004 * h * w))
+    for open_mask, open_type in ((seg == INDOOR_WIN_ID, "window"), (np.isin(seg, list(INDOOR_DOOR_IDS)), "door")):
+        labeled, n_comp = ndimage.label(open_mask)
+        for comp_id in range(1, n_comp + 1):
+            comp = labeled == comp_id
+            area = int(comp.sum())
+            if area < min_open_px or len(openings) >= 10:
+                continue
+            ys, xs = np.where(comp)
+            cx_norm = float(xs.mean()) / w
+            cy_norm = float(ys.mean()) / h
+            span_w_px = int(xs.max() - xs.min() + 1)
+            span_h_px = int(ys.max() - ys.min() + 1)
+            mean_disp = float(disp[comp].mean())
+
+            if cx_norm < 0.24:
+                wall_name = "west"
+                wall_len = room_d
+                u_norm = round(float(np.clip((mean_disp - 0.5) * 0.72, -0.4, 0.4)), 3)
+            elif cx_norm > 0.76:
+                wall_name = "east"
+                wall_len = room_d
+                u_norm = round(float(np.clip((mean_disp - 0.5) * 0.72, -0.4, 0.4)), 3)
+            else:
+                wall_name = "north"
+                wall_len = room_w
+                u_norm = round(float(np.clip((cx_norm - 0.5) * 0.85, -0.42, 0.42)), 3)
+
+            if open_type == "door":
+                ow = round(float(np.clip(span_w_px / w * room_w * 0.85, 0.9, 2.6)), 2)
+                oh = round(float(np.clip(span_h_px / h * room_h * 1.15, 2.0, min(2.8, room_h - 0.35))), 2)
+                cy_m = round(oh / 2.0, 2)
+            else:
+                ow = round(float(np.clip(span_w_px / w * room_w * 0.9, 1.0, min(4.8, wall_len * 0.55))), 2)
+                oh = round(float(np.clip(span_h_px / h * room_h * 1.1, 1.0, room_h * 0.65)), 2)
+                sill = float(np.clip((1.0 - ys.max() / h) * room_h * 0.8, 0.45, max(0.5, room_h - oh - 0.35)))
+                cy_m = round(sill + oh / 2.0, 2)
+
+            openings.append({
+                "wall": wall_name,
+                "kind": open_type,
+                "u": u_norm,
+                "y": cy_m,
+                "width": ow,
+                "height": oh,
+                "mullions": open_type == "window",
+            })
+
+    props: list[dict[str, Any]] = []
+    min_prop_px = max(20, int(0.0025 * h * w))
+    prop_defaults = {
+        "chair": (0.55, 0.55, 0.85, "#6b5544"),
+        "table": (1.5, 0.85, 0.75, "#d8d5ce"),
+        "desk": (1.5, 0.75, 0.76, "#8c6b4f"),
+        "sofa": (2.0, 0.9, 0.85, "#5a6772"),
+        "bed": (2.0, 1.6, 0.65, "#d4cfc4"),
+        "cabinet": (1.2, 0.55, 1.4, "#8a6d4b"),
+        "potted_plant": (0.75, 0.75, 1.5, "#3d6b42"),
+        "lamp": (0.45, 0.45, 0.35, "#f3ebd3"),
+        "power_station": (0.55, 0.4, 0.45, "#2b2f36"),
+        "board": (1.4, 0.08, 1.0, "#b88b58"),
+    }
+    for cls_id, kind in INDOOR_PROP_MAP.items():
+        mask = seg == cls_id
+        if not mask.any():
+            continue
+        labeled, n_comp = ndimage.label(mask)
+        for comp_id in range(1, n_comp + 1):
+            comp = labeled == comp_id
+            if int(comp.sum()) < min_prop_px or len(props) >= 18:
+                continue
+            ys, xs = np.where(comp)
+            cx_norm = float(xs.mean()) / w
+            cy_norm = float(ys.mean()) / h
+            mean_disp = float(disp[comp].mean())
+            dw, dd, dh, def_col = prop_defaults.get(kind, (0.8, 0.8, 0.8, "#888c92"))
+            px = round(float(np.clip((cx_norm - 0.5) * room_w * 0.86, -room_w * 0.44, room_w * 0.44)), 2)
+            pz = round(float(np.clip((mean_disp - 0.42) * room_d * 0.88, -room_d * 0.44, room_d * 0.42)), 2)
+            if kind == "board":
+                pz = round(-room_d / 2 + 0.08, 2)
+            color = _rgb_hex(arr[comp], def_col)
+            py = 0.0
+            if kind in ("board", "lamp") and cy_norm < 0.45:
+                py = round(room_h - 0.35, 2) if kind == "lamp" else round(room_h * 0.48, 2)
+            props.append({
+                "id": f"pr{len(props) + 1}",
+                "type": kind,
+                "x": px,
+                "y": py,
+                "z": pz,
+                "width": dw,
+                "depth": dd,
+                "height": dh,
+                "rotationY": 0,
+                "color": color,
+            })
+
+    if (seg == INDOOR_CEIL_ID).mean() > 0.02 and not any(p["type"] == "lamp" for p in props):
+        props.append({
+            "id": f"pr{len(props) + 1}",
+            "type": "lamp",
+            "x": 0.0,
+            "y": round(room_h - 0.25, 2),
+            "z": 0.0,
+            "width": 0.45,
+            "depth": 0.45,
+            "height": 0.25,
+            "rotationY": 0,
+            "color": "#fff5dc",
+        })
+
+    panels: list[dict[str, Any]] = []
+    panel_mask = _detect_panel_mask(arr)
+    p_labeled, p_count = ndimage.label(panel_mask)
+    best_area = 0
+    best_comp = None
+    for comp_id in range(1, p_count + 1):
+        comp = p_labeled == comp_id
+        area = int(comp.sum())
+        if area > best_area:
+            best_area = area
+            best_comp = comp
+    if best_comp is not None and best_area >= max(100, int(0.03 * h * w)):
+        ys, xs = np.where(best_comp)
+        cx_norm = float(xs.mean()) / w
+        mean_disp = float(disp[best_comp].mean())
+        px = round(float(np.clip((cx_norm - 0.5) * room_w * 0.8, -room_w * 0.4, room_w * 0.4)), 2)
+        pz = round(float(np.clip((mean_disp - 0.42) * room_d * 0.85, -room_d * 0.4, room_d * 0.4)), 2)
+        pw = round(float(np.clip((xs.max() - xs.min() + 1) / w * room_w * 0.6, 1.0, 2.2)), 2)
+        ph = round(float(np.clip((ys.max() - ys.min() + 1) / h * room_h * 0.55, 0.9, 1.6)), 2)
+        panels.append({
+            "id": "p1",
+            "x": px,
+            "z": pz,
+            "tilt": 72,
+            "azimuth": 90 if cx_norm < 0.45 else 180,
+            "wattage": 400,
+            "width": pw,
+            "length": ph,
+            "floorMount": True,
+        })
+
+    return {
+        "environmentType": "indoor_room",
+        "roof": {
+            "type": "flat",
+            "width": room_w,
+            "depth": room_d,
+            "buildingHeight": room_h,
+            "roofHeight": 0.25,
+            "tiltDeg": 0,
+            "wallColor": wall_color,
+            "roofColor": floor_color,
+            "floorPattern": "tile",
+            "parapetHeight": 0.0,
+        },
+        "openings": openings,
+        "props": props,
+        "cables": [],
+        "panels": panels,
+        "wings": [],
+        "obstacles": [],
+        "hardware": [],
+        "trees": [],
+        "neighbors": [],
+    }
 
 
 def _analyze_roof_silhouette(bldg_mask: np.ndarray, roof_hint: str) -> dict[str, Any]:
@@ -603,6 +835,21 @@ def reconstruct_house_scene(
         analyzed.append({"filename": filename, "view": view, "img": pil_img, "arr": arr, "disp": disp, "seg": seg})
 
     by_view = {a["view"]: a for a in analyzed}
+    indoor_view = by_view.get("indoor_room")
+    if indoor_view and roof_hint == "auto":
+        scene_data = _extract_indoor_scene(indoor_view["img"], indoor_view["disp"], indoor_view["seg"], known_width)
+        depth_meshes = [build_depth_mesh(analyzed[0]["img"], analyzed[0]["disp"], analyzed[0]["seg"], analyzed[0]["view"], scene_data["roof"]["width"], scene_data["roof"]["depth"], scene_data["roof"]["buildingHeight"])] if include_depth_mesh else []
+        elapsed = round(time.time() - t_start, 2)
+        scene_data["name"] = "Reconstructed Indoor Twin"
+        scene_data["depthMeshes"] = depth_meshes
+        scene_data["meta"] = {
+            "elapsedSec": elapsed,
+            "views": [a["view"] for a in analyzed],
+            "models": [DEPTH_MODEL_ID, SEG_MODEL_ID],
+            "notes": f"Reconstructed 3D indoor environment ({elapsed}s): {scene_data['roof']['width']}×{scene_data['roof']['depth']} m, {len(scene_data['openings'])} openings, {len(scene_data['props'])} props, {len(scene_data['panels'])} panels.",
+        }
+        return scene_data
+
     rooftop_view = by_view.get("rooftop") or by_view.get("back")
     top_view = by_view.get("top")
 
@@ -625,6 +872,7 @@ def reconstruct_house_scene(
         depth_meshes = [build_depth_mesh(analyzed[0]["img"], analyzed[0]["disp"], analyzed[0]["seg"], analyzed[0]["view"], scene_data["roof"]["width"], scene_data["roof"]["depth"], scene_data["roof"]["buildingHeight"])] if include_depth_mesh else []
         elapsed = round(time.time() - t_start, 2)
         scene_data["name"] = "Reconstructed Rooftop Twin"
+        scene_data["environmentType"] = "rooftop"
         scene_data["depthMeshes"] = depth_meshes
         scene_data["meta"] = {
             "elapsedSec": elapsed,
@@ -687,6 +935,7 @@ def reconstruct_house_scene(
 
     return {
         "name": "Reconstructed House Twin",
+        "environmentType": "exterior_house",
         "roof": {
             "type": sil["type"],
             "width": round(roof_w, 2),
