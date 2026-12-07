@@ -9,35 +9,49 @@ import httpx
 from PIL import Image, ImageOps
 
 CONVENTIONS = (
-    "Coordinates are in metres. Origin (0, 0, 0) is the centre of the primary floor/roof plane (y = 0 at terrace floor, indoor floor, or ground level). "
-    "+x = East (right in photo), -x = West (left in photo), +z = South (towards camera/viewer), -z = North (into scene / back wall), +y = up. "
+    "Coordinates are in metres. Origin (0, 0, 0) is the centre of the primary floor/roof plane (y = 0 at indoor floor, terrace floor, or ground level). "
+    "+x = East (right in photo), -x = West (left in photo), +z = South (towards camera/viewer), -z = North (deep into scene / back wall), +y = up. "
     "Panel azimuth is degrees clockwise from North (180 = facing South/+z, 90 = East/+x, 270 = West/-x, 0 = North/-z). "
-    "Tilt is degrees from horizontal (0 = flat on floor, 70 = leaning steeply like against a wall/window)."
+    "Tilt is degrees from horizontal (0 = flat, 70 = leaning nearly upright)."
 )
 
-RECON_PROMPT = f"""You are an expert 3D architectural & spatial reconstruction AI.
-Analyze the uploaded image(s) carefully — they could be an **indoor room/lab**, **rooftop terrace**, **exterior house**, **backyard/balcony**, or **ground-mount solar field**.
-First determine the exact `environmentType` and reconstruct an AUTHENTIC, proportional 3D environment matching EVERYTHING visible in the image(s).
+RECON_PROMPT = f"""You are an ultra-detailed 3D architectural, interior, and solar-scene reconstruction AI.
+Your job is to inspect EVERY pixel of the uploaded photo(s) — whether it is a **hall**, **living room**, **bedroom**, **kitchen**, **office**, **rooftop**, **house exterior**, **courtyard**, or **open field** — and produce a rich, accurate, minute-by-minute 3D scene graph.
 
 {CONVENTIONS}
 
-CRITICAL RULES:
-1. CLASSIFY `environmentType` ACCURATELY:
-   - `"indoor_room"`: inside a room, hall, lab, garage, or office (walls, ceiling, indoor floor, windows looking outside, furniture, portable power station, indoor leaning solar panel, plants).
-   - `"rooftop"`: on top of a building roof/terrace (parapet walls, concrete terrace, rooftop solar array, water tank, stairwell).
-   - `"exterior_house"`: outside view of a house/building (pitched/flat roof, exterior walls, yard, driveway, trees).
-   - `"ground_field"`: yard, lawn, farm, or open ground with solar panels/equipment.
-2. FOR `"indoor_room"`:
-   - Set `roof.type = "flat"`, `roof.width` (room width E-W, e.g. 8-14m), `roof.depth` (room depth N-S, e.g. 8-14m), `roof.buildingHeight` (ceiling height, e.g. 3.5-5.5m), `roof.wallColor`, `roof.roofColor` (floor tile/stone color), `roof.groundColor`.
-   - Put windows & doors in `"openings"` with `"wall": "west"|"east"|"north"|"south"`, `"kind": "window"|"door"`, `"u": -0.45..0.45` (fraction along wall), `"y": number` (center height above floor), `"width"`, `"height"`, `"mullions": true|false`. Windows on sunlit walls will be cut open with transparent glass and solid mullions so real sunlight & mullion shadows stream onto the solar panel!
-   - Put the solar panel(s) in `"panels"` at their true 3D floor position `(x, z)`, `y` (0 if resting on floor), `tilt` (e.g. 60-78 deg if leaning nearly upright, 15-25 deg if on a stand), and `azimuth` (e.g. 90 if facing East into the room from the West window, 180 if facing camera).
-   - Put ALL visible indoor objects in `"props"`:
-     - `type`: `"power_station" | "battery" | "table" | "chair" | "potted_plant" | "water_cooler" | "board" | "lamp" | "cabinet" | "panel_stand"`
-     - `x, y, z, width, depth, height, rotationY, color` (e.g. orange `#e86a24` / dark `#22262c` for portable power station, cork `#b8895a` for wall board, `#3a6b35` for indoor plant).
-   - Put visible floor cables in `"cables"`: `[{{"points": [[x,y,z], ...], "color": "#b91c1c" | "#18181b"}}]`.
-   - Keep `"trees"` and `"neighbors"` empty (unless clearly seen outside windows).
-3. FOR `"rooftop"` / `"exterior_house"` / `"ground_field"`:
-   - Reconstruct roof dimensions, type (`flat|gable|hip|shed`), pitch, parapet, wings/stairwells, obstacles (`water_tank`, `stairwell`, `ac_unit`, `chimney`), hardware (`inverter`), exact panel rows/columns, trees (`palm|broadleaf`), and neighboring buildings.
+SYSTEMATIC VISUAL SCAN (DO NOT MISS ANYTHING):
+Scan 9 zones of the image(s):
+1. ENVIRONMENT TYPE:
+   - `"indoor_room"`: hall, living room, bedroom, kitchen, lab, office, corridor, garage.
+   - `"rooftop"`: building roof/terrace.
+   - `"exterior_house"`: outside view of house/building, porch, yard, street.
+   - `"ground_field"`: garden, lawn, farm, ground solar array.
+2. ENCLOSURE / STRUCTURE (`roof`):
+   - Set realistic `width` (E-W m), `depth` (N-S m), `buildingHeight` (ceiling or eave height m), `wallColor`, `roofColor` (indoor floor tile/wood/stone color OR outdoor roof color), `groundColor`.
+   - For `"indoor_room"`: also set `floorPattern`: `"tile" | "wood" | "stone" | "carpet"`, and `ceilingColor`.
+   - For `"rooftop"` / `"exterior_house"`: set `type`: `"flat" | "gable" | "hip" | "shed"`, `pitch`, `parapetHeight`, `parapetThickness`.
+3. WALL OPENINGS (`openings`) — LIST EVERY WINDOW, DOOR, AND HALLWAY ARCHWAY:
+   - `"wall"`: `"west" | "east" | "north" | "south"` (remember: `-x`=west/left, `+x`=east/right, `-z`=north/back, `+z`=south/front).
+   - `"kind"`: `"window" | "door" | "archway"`.
+   - `"u"`: `-0.45..0.45` (fractional position along that wall; 0 = center).
+   - `"y"`: center height above floor in metres (`0` = floor; e.g. a 2.1m door has `y: 1.05`).
+   - `"width"`, `"height"`, `"mullions": true|false` (true for gridded windows).
+4. MINUTE PROPS & FURNITURE (`props`) — EXTRACT EVERY VISIBLE OBJECT:
+   Supported `type` values (use the closest match, plus exact `color` hex and `rotationY` degrees):
+   - Furniture: `"chair"`, `"sofa"`, `"table"`, `"desk"`, `"folded_table"`, `"bed"`, `"bookshelf"`, `"cabinet"`, `"kitchen_counter"`, `"stairs"`, `"rug"`
+   - Electronics & Appliances: `"tv"`, `"refrigerator"`, `"ac_unit"`, `"water_cooler"`, `"ceiling_fan"`, `"lamp"`, `"floor_lamp"`
+   - Wall & Decor: `"board"` (cork/notice/whiteboard), `"picture_frame"`, `"wall_clock"`, `"mirror"`, `"wall_vent"`, `"switch_panel"`
+   - Solar & Electrical: `"power_station"`, `"battery"`, `"inverter"`, `"panel_stand"`
+   - Greenery & Utility: `"potted_plant"`, `"trash_bin"`, `"fence"`, `"car"`, `"bicycle"`
+   Include EVERY item you see (multiple chairs, multiple plants, hanging ceiling lamps, wall vents, folded tables, trash bins, frames, water dispenser, power station, batteries, etc.) with accurate `(x, y, z, width, depth, height, rotationY, color)`.
+5. CABLES (`cables`):
+   - Any visible floor/wall wires connecting solar panels, batteries, or inverters: `[{{"points": [[x,y,z], ...], "color": "#hex"}}]`.
+6. SOLAR PANELS (`panels`):
+   - Include ONLY if solar panels are actually visible in the photo(s)! If NO solar panels are visible in the photo, return `"panels": []`.
+   - If visible, list every panel with accurate `(x, y, z, width, length, tilt, azimuth)`.
+7. EXTERIOR / SURROUNDINGS (`wings`, `obstacles`, `hardware`, `trees`, `neighbors`):
+   - For outdoor scenes, list stairwell/porch `wings`, rooftop `obstacles` (`water_tank`, `chimney`, `ac_unit`), `hardware` (`inverter`), `trees` (`palm` | `broadleaf`), and `neighbors`.
 
 Reply with ONLY valid JSON matching this schema:
 {{
@@ -54,18 +68,20 @@ Reply with ONLY valid JSON matching this schema:
     "parapetThickness": number,
     "wallColor": "#hex",
     "roofColor": "#hex",
-    "groundColor": "#hex"
+    "groundColor": "#hex",
+    "floorPattern": "tile|wood|stone|carpet",
+    "ceilingColor": "#hex"
   }},
   "wings": [{{"id":"w1","x":number,"z":number,"width":number,"depth":number,"height":number,"yBase":number,"roofType":"flat|gable","pitch":number,"wallColor":"#hex","roofColor":"#hex"}}],
-  "openings": [{{"wall":"front|back|east|west|north|south","kind":"window|door","u":number,"floor":0,"y":number,"width":number,"height":number,"mullions":true}}],
+  "openings": [{{"wall":"west|east|north|south","kind":"window|door|archway","u":number,"floor":0,"y":number,"width":number,"height":number,"mullions":true}}],
   "obstacles": [{{"id":"ob1","type":"water_tank|stairwell|chimney|ac_unit|other","x":number,"z":number,"radius":number,"width":number,"depth":number,"height":number,"color":"#hex"}}],
   "hardware": [{{"id":"inv1","type":"inverter","wall":"east|west|north|south","offset":number}}],
-  "props": [{{"id":"pr1","type":"power_station|battery|table|chair|potted_plant|water_cooler|board|lamp|cabinet|other","x":number,"y":number,"z":number,"width":number,"depth":number,"height":number,"rotationY":number,"color":"#hex"}}],
+  "props": [{{"id":"pr1","type":"string","x":number,"y":number,"z":number,"width":number,"depth":number,"height":number,"rotationY":number,"color":"#hex"}}],
   "cables": [{{"points":[[number,number,number]],"color":"#hex"}}],
   "trees": [{{"id":"tree1","kind":"palm|broadleaf","x":number,"z":number,"height":number,"radius":number}}],
   "neighbors": [{{"id":"nb1","x":number,"z":number,"width":number,"depth":number,"height":number,"roofType":"flat|gable","wallColor":"#hex","roofColor":"#hex"}}],
   "panels": [{{"id":"p1","x":number,"y":number,"z":number,"width":number,"length":number,"tilt":number,"azimuth":number}}],
-  "notes": "brief summary of everything reconstructed"
+  "notes": "detailed summary of all objects detected"
 }}"""
 
 
@@ -196,12 +212,12 @@ def edit_scene_with_gemini(
     instruction: str,
     scene_ctx: dict[str, Any],
     api_key: str,
-    model: str = "gemini-3-flash-preview",
+    model: str = "gemini-3.5-flash-lite",
 ) -> dict[str, Any]:
     """Use Gemini to apply a natural-language edit to panels, props, trees, obstacles, or enclosure."""
     prompt = (
-        f"You edit a 3D solar digital twin. {CONVENTIONS}\n"
-        "If selectedPanelIds is non-empty and the instruction refers to selected panels, edit those panels; otherwise apply appropriately to the array or scene (panels, props, trees, obstacles, roof).\n"
+        f"You edit a 3D digital twin. {CONVENTIONS}\n"
+        "If selectedPanelIds is non-empty and the instruction refers to selected panels, edit those panels; otherwise apply appropriately to the scene (panels, props, trees, obstacles, roof).\n"
         f"Instruction: {instruction}\n\n"
         f"Current scene JSON:\n{json.dumps(scene_ctx)}\n\n"
         'Reply with ONLY valid JSON: {"message": "<short summary>", "roof": {...optional...}, "obstacles": [...optional...], "props": [...optional...], "trees": [...optional...], "panels": [...full updated panel list...]}'
