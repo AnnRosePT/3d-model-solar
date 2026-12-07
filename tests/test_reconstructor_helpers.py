@@ -47,3 +47,26 @@ def test_split_row_into_panels_bounds() -> None:
     assert len(panels) >= 4
     assert all(p["id"].startswith("p") for p in panels)
     assert all(-6.0 <= p["x"] <= 6.0 for p in panels)
+
+
+def test_extract_horizon_trees_and_neighbors() -> None:
+    seg = np.full((100, 120), 2, dtype=np.int32)
+    seg[35:65, 10:35] = 4   # tree
+    seg[40:70, 75:110] = 1  # distant building
+    disp = np.full((100, 120), 0.25, dtype=np.float32)
+
+    trees = R._extract_horizon_trees(seg, 10.0, 8.0, 6.0)
+    neighbors = R._extract_neighbor_buildings(seg, disp, 10.0, 8.0, 6.0)
+    assert len(trees) == 1
+    assert trees[0]["z"] < -4.0
+    assert len(neighbors) == 1
+    assert neighbors[0]["z"] < -4.0
+
+
+def test_is_rooftop_terrace_photo_heuristic() -> None:
+    arr = np.full((100, 120, 3), 205, dtype=np.uint8)
+    arr[60:92, 15:105] = [20, 45, 115]  # solar panels in lower half
+    disp = np.linspace(0.2, 0.85, 100, dtype=np.float32)[:, None] * np.ones((1, 120), dtype=np.float32)
+    seg = np.full((100, 120), 1, dtype=np.int32)
+    seg[:30, :] = 2  # sky
+    assert R._is_rooftop_terrace_photo(arr, disp, seg) is True
