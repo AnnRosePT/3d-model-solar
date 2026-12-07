@@ -6,7 +6,7 @@
 <title>SolarTwin — Interactive Rooftop Solar Digital Twin</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=5">
 <script type="importmap">
 { "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }
 </script>
@@ -60,7 +60,7 @@
         </label>
         <label>Width (m) <input id="known-w" type="number" min="0" step="0.5" placeholder="optional"></label>
       </div>
-      <button id="btn-recon" class="primary">✨ Generate 3D Roof from Photos</button>
+      <button id="btn-recon" class="primary">✨ Generate 3D Environment from Photos</button>
     </div>
 
     <div class="card">
@@ -169,8 +169,8 @@
         <option value="local">Local Depth + SegFormer (offline)</option>
       </select>
     </label>
-    <label class="row"><input type="checkbox" id="use-tex"> Project top photo onto roof</label>
-    <label class="row"><input type="checkbox" id="use-depth"> Build standalone Depth 3D mesh</label>
+    <label class="row"><input type="checkbox" id="use-tex" checked> Project photo onto walls / roof</label>
+    <label class="row"><input type="checkbox" id="use-depth" checked> Build standalone Depth 3D mesh</label>
     <label>Gemini key override <input type="password" id="gemini-key" placeholder="Server key active" autocomplete="off"></label>
     <label>Raw Scene JSON</label>
     <textarea id="json" spellcheck="false"></textarea>
@@ -247,12 +247,13 @@
   <div id="bottom-dock">
     <div class="cam-pills">
       <button data-cam="top" title="2D blueprint view for easy placement">📐 Top-Down Plan</button>
-      <button data-cam="iso" class="on" title="Default 3D isometric roof view">🏠 3D Roof View</button>
-      <button data-cam="sun" title="See the roof exactly from the sun's angle">☀️ Sun's Eye View</button>
+      <button data-cam="iso" id="btn-cam-iso" class="on" title="Default 3D environment view">🏠 3D Roof View</button>
+      <button data-cam="sun" title="See the scene exactly from the sun's angle">☀️ Sun's Eye View</button>
       <button data-cam="reset" title="Recover camera immediately">↺ Reset View</button>
       <span class="sep"></span>
       <button data-layer="sightline" title="Align 3D model over your photo or camera">📸 Street Sightline Preview</button>
-      <button data-layer="depth" id="btn-depth-view" class="hidden">Depth 3D</button>
+      <button data-layer="depth" id="btn-depth-view" class="hidden" title="Switch to extruded 3D relief from your photo">🧊 3D Photo Relief</button>
+      <button id="btn-particles" class="on" title="Toggle sunbeam dust and solar energy particles">✨ Particles</button>
       <span id="sun-info" class="sun-chip"></span>
     </div>
 
@@ -270,6 +271,6 @@
     </div>
   </div>
 </main>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>

@@ -12,12 +12,12 @@ from typing import List
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from gemini_reconstruct import edit_scene_with_gemini, reconstruct_with_gemini
+from gemini_reconstruct import _encode_image_part, edit_scene_with_gemini, reconstruct_with_gemini
 from reconstructor import load_models, models_ready, reconstruct_house_scene
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -30,6 +30,16 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="SolarTwin 3D Reconstruction Server", lifespan=_lifespan)
+
+
+@app.middleware("http")
+async def add_no_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -119,6 +129,8 @@ async def reconstruct_endpoint(
                 known_width=known_width,
                 roof_hint=roof_hint,
             )
+            front_part = _encode_image_part(uploads[0][1], max_side=768)
+            result.setdefault("textures", {})["front"] = f"data:{front_part['inlineData']['mimeType']};base64,{front_part['inlineData']['data']}"
             if include_depth_mesh:
                 local_res = reconstruct_house_scene(uploads=uploads[:1], known_width=known_width, roof_hint=roof_hint, include_depth_mesh=True)
                 result["depthMeshes"] = local_res.get("depthMeshes", [])

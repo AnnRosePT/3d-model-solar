@@ -106,7 +106,14 @@ def _extract_json(text: str) -> dict[str, Any]:
 
 def _post_gemini(model: str, api_key: str, payload: dict[str, Any], timeout: float = 35.0) -> tuple[dict[str, Any], str]:
     """Post a generateContent request, falling back across available Gemini models on 404/503/429/timeout."""
-    fallbacks = ("gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-flash-latest")
+    fallbacks = (
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite",
+    )
     candidates = [model] + [m for m in fallbacks if m != model]
     last_err = ""
     for candidate in candidates:

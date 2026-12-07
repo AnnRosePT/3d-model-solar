@@ -286,9 +286,9 @@ const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 450);
 camera.position.set(12, 9, 15);
 const orbit = new OrbitControls(camera, canvas);
 orbit.target.set(0, 0.5, 0);
-orbit.minDistance = 5;
+orbit.minDistance = 3.2;
 orbit.maxDistance = 58;
-orbit.maxPolarAngle = Math.PI * 0.47; // Prevent underground clipping
+orbit.maxPolarAngle = Math.PI * 0.495; // Prevent underground clipping while allowing eye-level indoor view
 orbit.enableDamping = true;
 
 // Atmospheric day / sunset / night sky dome
@@ -360,7 +360,8 @@ const surrGroup = new THREE.Group();
 const depthGroup = new THREE.Group();
 const panelGroup = new THREE.Group();
 const guideGroup = new THREE.Group();
-sightlineRoot.add(archGroup, surrGroup, panelGroup, guideGroup);
+const particleGroup = new THREE.Group();
+sightlineRoot.add(archGroup, surrGroup, panelGroup, guideGroup, particleGroup);
 scene3.add(sightlineRoot, depthGroup);
 
 const groundMat = new THREE.MeshStandardMaterial({ color: 0x6f8a5c, roughness: 1 });
@@ -413,6 +414,129 @@ let nightLampMats = [], nightPointLights = [];
 const sharedWinMat = new THREE.MeshStandardMaterial({ color: 0x3b5875, emissive: 0xffb85c, emissiveIntensity: 0, roughness: 0.25, metalness: 0.4 });
 let layerMode = 'arch';
 let arStream = null;
+let particlesEnabled = true;
+let dustSys = null, energySys = null;
+
+function makeParticleTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(0.35, 'rgba(255,245,200,0.65)');
+  gr.addColorStop(1, 'rgba(255,245,200,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const particleTex = makeParticleTexture();
+
+function rebuildParticles() {
+  while (particleGroup.children.length) disposeObj(particleGroup.children.pop());
+  dustSys = null; energySys = null;
+  const W = S.roof.width || 10, D = S.roof.depth || 8, H = S.roof.buildingHeight || 4;
+  const isIndoor = S.environmentType === 'indoor_room';
+
+  // 1. Floating sunbeam dust motes (room sunlight air dust or outdoor atmospheric motes)
+  const dustN = 260;
+  const dPos = new Float32Array(dustN * 3), dVel = [];
+  for (let i = 0; i < dustN; i++) {
+    dPos[i * 3] = (Math.random() - 0.5) * (isIndoor ? W * 0.9 : W * 1.6);
+    dPos[i * 3 + 1] = isIndoor ? (0.15 + Math.random() * (H - 0.4)) : (0.3 + Math.random() * 6.5);
+    dPos[i * 3 + 2] = (Math.random() - 0.5) * (isIndoor ? D * 0.9 : D * 1.6);
+    dVel.push([(Math.random() - 0.35) * 0.008, (Math.random() - 0.5) * 0.005, (Math.random() - 0.5) * 0.006]);
+  }
+  const dustGeo = new THREE.BufferGeometry();
+  dustGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+  const dustMat = new THREE.PointsMaterial({
+    map: particleTex, color: 0xffe9a3, size: isIndoor ? 0.14 : 0.24,
+    transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  dustSys = new THREE.Points(dustGeo, dustMat);
+  dustSys.userData = { vel: dVel, W, D, H, isIndoor };
+  particleGroup.add(dustSys);
+
+  // 2. Solar photon & cable energy-flow sparks
+  const enN = 180;
+  const ePos = new Float32Array(enN * 3), eMeta = [];
+  for (let i = 0; i < enN; i++) {
+    const mode = ((S.cables || []).length && i % 3 === 0) ? 'cable' : 'photon';
+    eMeta.push({ mode, t: Math.random(), idx: i });
+    ePos[i * 3] = 0; ePos[i * 3 + 1] = 1; ePos[i * 3 + 2] = 0;
+  }
+  const enGeo = new THREE.BufferGeometry();
+  enGeo.setAttribute('position', new THREE.BufferAttribute(ePos, 3));
+  const enMat = new THREE.PointsMaterial({
+    map: particleTex, color: 0x38bdf8, size: isIndoor ? 0.16 : 0.26,
+    transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  energySys = new THREE.Points(enGeo, enMat);
+  energySys.userData = { meta: eMeta };
+  particleGroup.add(energySys);
+  particleGroup.visible = particlesEnabled;
+}
+
+function updateParticles() {
+  if (!particlesEnabled || !particleGroup.visible) return;
+  const up = curSun.alt > 0.03;
+  const sunStrength = up ? clamp(Math.sin(curSun.alt) * 2.5, 0.2, 1.0) : 0.08;
+  const sv = sunVector(Math.max(0.15, curSun.alt), curSun.az);
+
+  if (dustSys) {
+    const { vel, W, D, H, isIndoor } = dustSys.userData;
+    const pos = dustSys.geometry.attributes.position;
+    dustSys.material.opacity = isIndoor ? (0.35 + sunStrength * 0.5) : (sunStrength * 0.55);
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i) + vel[i][0] + (isIndoor ? 0.0025 : sv.x * -0.003);
+      let y = pos.getY(i) + vel[i][1] + Math.sin(performance.now() * 0.001 + i) * 0.0015;
+      let z = pos.getZ(i) + vel[i][2];
+      const hw = isIndoor ? W * 0.45 : W * 0.85, hd = isIndoor ? D * 0.45 : D * 0.85;
+      if (x > hw) x = -hw; else if (x < -hw) x = hw;
+      if (z > hd) z = -hd; else if (z < -hd) z = hd;
+      const minY = 0.15, maxY = isIndoor ? H - 0.35 : 6.8;
+      if (y > maxY) y = minY; else if (y < minY) y = maxY;
+      pos.setXYZ(i, x, y, z);
+    }
+    pos.needsUpdate = true;
+  }
+
+  if (energySys) {
+    const pos = energySys.geometry.attributes.position;
+    const panels = S.panels || [];
+    const cables = S.cables || [];
+    energySys.material.opacity = up && panels.length ? (0.4 + sunStrength * 0.55) : 0.0;
+    if (up && panels.length) {
+      const { meta } = energySys.userData;
+      for (let i = 0; i < pos.count; i++) {
+        const m = meta[i];
+        m.t = (m.t + (m.mode === 'cable' ? 0.012 : 0.014) * (0.4 + sunStrength)) % 1.0;
+        if (m.mode === 'cable' && cables.length) {
+          const cb = cables[m.idx % cables.length];
+          const pts = cb.points;
+          const segF = m.t * (pts.length - 1);
+          const si = Math.min(pts.length - 2, Math.floor(segF));
+          const f = segF - si;
+          pos.setXYZ(
+            i,
+            pts[si][0] + (pts[si + 1][0] - pts[si][0]) * f,
+            pts[si][1] + (pts[si + 1][1] - pts[si][1]) * f + 0.04,
+            pts[si][2] + (pts[si + 1][2] - pts[si][2]) * f
+          );
+        } else {
+          const p = panels[m.idx % panels.length];
+          const e = panelMap.get(p.id);
+          const baseY = e ? e.mesh.position.y + (e.group.position.y || 0) : 0.6;
+          const dist = (1.0 - m.t) * 2.8;
+          pos.setXYZ(
+            i,
+            p.x + sv.x * dist + Math.sin(m.idx * 2.3) * 0.28,
+            Math.max(0.1, baseY + Math.max(0.15, sv.y) * dist),
+            p.z + sv.z * dist + Math.cos(m.idx * 1.7) * 0.28
+          );
+        }
+      }
+      pos.needsUpdate = true;
+    }
+  }
+}
 
 async function setLayerMode(m) {
   layerMode = m;
@@ -445,15 +569,23 @@ async function setLayerMode(m) {
     canvas.style.opacity = '1';
   }
 
+  const isIndoor = S.environmentType === 'indoor_room';
   archGroup.visible = !isDepth;
-  panelGroup.visible = !isDepth;
-  surrGroup.visible = !isDepth && !isSight;
+  panelGroup.visible = true;
+  surrGroup.visible = !isDepth && !isSight && !isIndoor;
   depthGroup.visible = isDepth;
+  particleGroup.visible = particlesEnabled && !isSight;
   skyDome.visible = !isSight;
-  ground.visible = !isSight;
+  ground.visible = !isSight && !isIndoor;
   arShadowPlane.visible = isSight;
   renderer.setClearColor(0x000000, isSight ? 0 : 1);
   scene3.background = null;
+  if (isDepth) {
+    orbit.target.set(0, 1.3, -2.0);
+    camera.position.set(0, 2.0, 11.5);
+    camera.lookAt(orbit.target);
+    orbit.update();
+  }
   updateSun();
 }
 
@@ -1019,7 +1151,7 @@ function rebuild() {
   });
 
   if (isIndoor) {
-    // Open-front sunlit 3D room with cutout window mullions that cast real shadows
+    // Open-front sunlit 3D room with cutout window mullions, optional photo back-wall projection, and courtyard view
     const floor = addEdges(new THREE.Mesh(new THREE.BoxGeometry(W, 0.16, D), roofMat));
     floor.position.y = -0.08; floor.receiveShadow = true; archGroup.add(floor);
     const nw = buildWallWithCutout('north', W, H, 0.18, wallMat, S.openings);
@@ -1028,6 +1160,26 @@ function rebuild() {
     ww.position.set(-W / 2, 0, 0); archGroup.add(ww);
     const ew = buildWallWithCutout('east', D, H, 0.18, wallMat, S.openings);
     ew.position.set(W / 2, 0, 0); archGroup.add(ew);
+    // Frosted overhead ceiling beams (open center so inside stays visible from above)
+    const beamMat = new THREE.MeshStandardMaterial({ color: r.wallColor || '#e4dccb', roughness: 0.88 });
+    for (const bz of [-D * 0.44, D * 0.44]) {
+      const bm = new THREE.Mesh(new THREE.BoxGeometry(W + 0.18, 0.14, 0.48), beamMat);
+      bm.position.set(0, H + 0.05, bz); bm.castShadow = true; archGroup.add(bm);
+    }
+    // Project uploaded photo cleanly onto the interior north feature wall when enabled
+    if (useTex && T.front) {
+      const muralTex = dataUrlTexture(T.front);
+      const mural = new THREE.Mesh(
+        new THREE.PlaneGeometry(W * 0.94, H * 0.92),
+        new THREE.MeshStandardMaterial({ map: muralTex, roughness: 0.78, transparent: true, opacity: 0.9 })
+      );
+      mural.position.set(0, H * 0.49, -D / 2 + 0.11);
+      archGroup.add(mural);
+    }
+    // Sunlit courtyard lawn visible strictly outside the west/north windows
+    const yard = new THREE.Mesh(new THREE.PlaneGeometry(8, D + 8), new THREE.MeshStandardMaterial({ color: 0x76945d, roughness: 1 }));
+    yard.rotation.x = -Math.PI / 2; yard.position.set(-W / 2 - 4.4, -0.05, 0); yard.receiveShadow = true;
+    archGroup.add(yard);
     // Warm indoor pendant lights
     for (const lx of [-W * 0.22, W * 0.22]) {
       const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.8, 6), new THREE.MeshBasicMaterial({ color: 0x334155 }));
@@ -1245,10 +1397,21 @@ function rebuild() {
     placePanel(p);
   });
 
+  if (S.environmentType === 'exterior_house' && useTex && T.front) {
+    const facadeTex = dataUrlTexture(T.front);
+    const facade = new THREE.Mesh(
+      new THREE.PlaneGeometry(W * 0.96, H * 0.96),
+      new THREE.MeshStandardMaterial({ map: facadeTex, roughness: 0.82 })
+    );
+    facade.position.set(0, -H / 2, D / 2 + 0.025);
+    archGroup.add(facade);
+  }
+  const camIsoLabels = { indoor_room: '🏛️ 3D Room View', exterior_house: '🏡 3D House View', ground_field: '🌾 3D Site View' };
+  $('btn-cam-iso').textContent = camIsoLabels[S.environmentType] || '🏠 3D Roof View';
   compass.children.forEach(s => s.position.set(s.userData.x * (W / 2 + 1.8), 0.3, s.userData.z * (D / 2 + 1.8)));
   for (const id of [...sel]) if (!panelMap.has(id)) sel.delete(id);
   if (selObject && ((selObject.kind === 'tree' && !treeGroupMap.has(selObject.id)) || (selObject.kind === 'obstacle' && !obstacleGroupMap.has(selObject.id)) || (selObject.kind === 'prop' && !propGroupMap.has(selObject.id)))) selObject = null;
-  paintSelection(); updatePivot(); rebuildSunPath(); updateSun(); syncUI();
+  paintSelection(); updatePivot(); rebuildSunPath(); updateSun(); rebuildParticles(); syncUI();
 }
 
 function placePanel(p) {
@@ -2000,7 +2163,12 @@ $('btn-opt').onclick = optimize;
 $('btn-day').onclick = () => showDay(simulateDay(dateParts()));
 $('btn-year').onclick = () => { setStatus('Computing annual savings…'); setTimeout(() => { showYear(simulateYear()); setStatus('Annual estimate ready.', 'ok'); }, 20); };
 $('use-tex').onchange = rebuild;
-$('use-depth').onchange = rebuildDepthMeshes;
+$('use-depth').onchange = () => { if (!$('use-depth').checked) { envAssets.depthMeshes = []; rebuildDepthMeshes(); } else if (uploadedPhotos.length) { reconstructLocalAI(); } else { rebuildDepthMeshes(); } };
+$('btn-particles').onclick = () => {
+  particlesEnabled = !particlesEnabled;
+  $('btn-particles').classList.toggle('on', particlesEnabled);
+  particleGroup.visible = particlesEnabled && layerMode !== 'sightline';
+};
 $('health-tint').onchange = paintSelection;
 
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
@@ -2041,14 +2209,20 @@ $('hour').addEventListener('input', updateSun);
 function frameCamera(kind) {
   document.querySelectorAll('[data-cam]').forEach(b => b.classList.toggle('on', b.dataset.cam === kind));
   const R = Math.max(S.roof.width, S.roof.depth);
-  const t = orbit.target.set(0, S.environmentType === 'indoor_room' ? 1.5 : 0.5, 0);
+  const isIn = S.environmentType === 'indoor_room';
+  const H = S.roof.buildingHeight || 4.0;
+  const t = isIn
+    ? orbit.target.set(0, H * 0.36, -S.roof.depth * 0.12)
+    : orbit.target.set(0, 0.5, 0);
   if (kind === 'sun') {
     const s = curSun.alt > 0.08 ? curSun : sunPosition(msAt(12), nz($('lat').value, 8.5), nz($('lon').value, 77));
     const sv = sunVector(Math.max(s.alt, 0.25), s.az).multiplyScalar(R * 2.1);
     camera.position.copy(sv); camera.lookAt(t); orbit.update();
     return;
   }
-  const isoPos = S.environmentType === 'indoor_room' ? [R * 0.45, R * 0.42, R * 1.15] : [R * 1.15, R * 0.85, R * 1.45];
+  const isoPos = isIn
+    ? [S.roof.width * 0.14, Math.min(2.15, H * 0.56), S.roof.depth * 0.96]
+    : [R * 1.15, R * 0.85, R * 1.45];
   const pos = {
     iso: isoPos,
     reset: isoPos,
@@ -2066,6 +2240,7 @@ function loop() {
   requestAnimationFrame(loop);
   if (playing) { let h = +$('hour').value + 0.05; if (h > 18) h = 6; $('hour').value = h; updateSun(); }
   ceilingFans.forEach(f => { f.rotation.y += 0.06; });
+  updateParticles();
   orbit.target.y = clamp(orbit.target.y, -S.roof.buildingHeight + 0.5, 10);
   orbit.update(); renderer.render(scene3, camera);
 }

@@ -228,8 +228,21 @@ def _extract_indoor_scene(
     room_d = 9.0 if floor_frac > 0.25 else 6.6
     room_h = 4.0 if (seg == INDOOR_CEIL_ID).mean() > 0.06 or room_w >= 9.5 else 3.3
 
-    wall_color = _rgb_hex(arr[wall_mask], "#e6dcc8") if wall_mask.any() else "#e6dcc8"
-    floor_color = _rgb_hex(arr[floor_mask], "#b99d79") if floor_mask.any() else "#b99d79"
+    wall_color = "#e6dcc8"
+    if wall_mask.any():
+        wc = arr[wall_mask]
+        hi_wc = wc[wc.mean(axis=1) > 95]
+        src_wc = hi_wc if len(hi_wc) > 25 else wc
+        r_v, g_v, b_v = np.percentile(src_wc, 62, axis=0)
+        wall_color = f"#{int(r_v):02x}{int(g_v):02x}{int(b_v):02x}"
+
+    floor_color = "#bfa788"
+    if floor_mask.any():
+        fc = arr[floor_mask]
+        hi_fc = fc[fc.mean(axis=1) > 70]
+        src_fc = hi_fc if len(hi_fc) > 25 else fc
+        r_v, g_v, b_v = np.percentile(src_fc, 60, axis=0)
+        floor_color = f"#{int(r_v):02x}{int(g_v):02x}{int(b_v):02x}"
 
     openings: list[dict[str, Any]] = []
     min_open_px = max(24, int(0.004 * h * w))
@@ -316,6 +329,27 @@ def _extract_indoor_scene(
             py = 0.0
             if kind in ("board", "lamp") and cy_norm < 0.45:
                 py = round(room_h - 0.35, 2) if kind == "lamp" else round(room_h * 0.48, 2)
+            span_x_m = ((xs.max() - xs.min() + 1) / w) * room_w
+            if kind == "chair" and span_x_m > 1.25:
+                n_chairs = max(2, min(5, int(round(span_x_m / 0.72))))
+                for ci in range(n_chairs):
+                    if len(props) >= 22:
+                        break
+                    frac = (ci / max(1, n_chairs - 1)) - 0.5
+                    cx_sub = round(float(np.clip(px + frac * span_x_m * 0.72, -room_w * 0.42, room_w * 0.42)), 2)
+                    props.append({
+                        "id": f"pr{len(props) + 1}",
+                        "type": "chair",
+                        "x": cx_sub,
+                        "y": 0.0,
+                        "z": pz,
+                        "width": dw,
+                        "depth": dd,
+                        "height": dh,
+                        "rotationY": 0,
+                        "color": color,
+                    })
+                continue
             props.append({
                 "id": f"pr{len(props) + 1}",
                 "type": kind,
@@ -330,18 +364,19 @@ def _extract_indoor_scene(
             })
 
     if (seg == INDOOR_CEIL_ID).mean() > 0.02 and not any(p["type"] == "lamp" for p in props):
-        props.append({
-            "id": f"pr{len(props) + 1}",
-            "type": "lamp",
-            "x": 0.0,
-            "y": round(room_h - 0.25, 2),
-            "z": 0.0,
-            "width": 0.45,
-            "depth": 0.45,
-            "height": 0.25,
-            "rotationY": 0,
-            "color": "#fff5dc",
-        })
+        for lx in (-room_w * 0.22, room_w * 0.22):
+            props.append({
+                "id": f"pr{len(props) + 1}",
+                "type": "lamp",
+                "x": round(lx, 2),
+                "y": round(room_h - 0.28, 2),
+                "z": round(-room_d * 0.12, 2),
+                "width": 0.5,
+                "depth": 0.5,
+                "height": 0.26,
+                "rotationY": 0,
+                "color": "#fff5dc",
+            })
 
     panels: list[dict[str, Any]] = []
     panel_mask = _detect_panel_mask(arr)
@@ -374,6 +409,55 @@ def _extract_indoor_scene(
             "floorMount": True,
         })
 
+    cables: list[dict[str, Any]] = []
+    # Detect foreground dark electronics clusters (portable power station / batteries)
+    dark_fg = (arr.mean(axis=2) < 55) & (~panel_mask) & (~floor_mask)
+    dark_fg[: int(h * 0.60), :] = False
+    dlbl, d_n = ndimage.label(ndimage.binary_closing(dark_fg, iterations=2))
+    ps_pos = None
+    for did in range(1, d_n + 1):
+        dc = dlbl == did
+        if int(dc.sum()) < max(40, int(0.005 * h * w)):
+            continue
+        dys, dxs = np.where(dc)
+        dx = round(float(np.clip((dxs.mean() / w - 0.5) * room_w * 0.86, -room_w * 0.42, room_w * 0.42)), 2)
+        dz = round(float(np.clip((disp[dc].mean() - 0.42) * room_d * 0.88, -room_d * 0.35, room_d * 0.42)), 2)
+        if ps_pos is None and not any(p["type"] == "power_station" for p in props):
+            props.append({
+                "id": f"pr{len(props) + 1}",
+                "type": "power_station",
+                "x": dx,
+                "y": 0.0,
+                "z": dz,
+                "width": 0.55,
+                "depth": 0.38,
+                "height": 0.42,
+                "rotationY": -20,
+                "color": "#f97316",
+            })
+            ps_pos = (dx, dz)
+        elif ps_pos is not None:
+            props.append({
+                "id": f"pr{len(props) + 1}",
+                "type": "battery",
+                "x": round(dx + 0.42, 2),
+                "y": 0.0,
+                "z": round(dz - 0.18, 2),
+                "width": 0.34,
+                "depth": 0.24,
+                "height": 0.30,
+                "rotationY": 0,
+                "color": "#1e293b",
+            })
+            break
+
+    if panels and ps_pos:
+        p0 = panels[0]
+        mx = round((p0["x"] + ps_pos[0]) * 0.5, 2)
+        mz = round(max(p0["z"], ps_pos[1]) + 0.35, 2)
+        cables.append({"points": [[p0["x"] + 0.35, 0.08, p0["z"]], [mx, 0.025, mz], [ps_pos[0], 0.16, ps_pos[1]]], "color": "#b91c1c"})
+        cables.append({"points": [[p0["x"] + 0.28, 0.06, p0["z"] + 0.05], [mx - 0.1, 0.02, mz + 0.08], [ps_pos[0] + 0.08, 0.14, ps_pos[1]]], "color": "#18181b"})
+
     return {
         "environmentType": "indoor_room",
         "roof": {
@@ -390,7 +474,7 @@ def _extract_indoor_scene(
         },
         "openings": openings,
         "props": props,
-        "cables": [],
+        "cables": cables,
         "panels": panels,
         "wings": [],
         "obstacles": [],
@@ -768,11 +852,13 @@ def build_depth_mesh(
 
     valid = ~sky_grid
     if valid.any():
-        Y = Y - float(np.percentile(Y[valid], 2)) - bldg_h
+        y_offset = 0.0 if view in ("indoor_room", "ground_field") else bldg_h
+        Y = Y - float(np.percentile(Y[valid], 2)) - y_offset
 
     positions = np.stack([X, Y, Z], axis=-1).reshape(-1, 3).astype(np.float32)
     uvs = np.stack([uu, 1.0 - vv], axis=-1).reshape(-1, 2).astype(np.float32)
 
+    jump_thr = 0.088 if view in ("indoor_room", "front", "angle") else 0.055
     idx_list: list[int] = []
     for r in range(grid_h - 1):
         for c in range(grid_w - 1):
@@ -781,10 +867,10 @@ def build_depth_mesh(
             d = (r + 1) * grid_w + c
             e = d + 1
             if not (sky_grid[r, c] or sky_grid[r, c + 1] or sky_grid[r + 1, c]):
-                if max(abs(d_smooth[r, c] - d_smooth[r, c + 1]), abs(d_smooth[r, c] - d_smooth[r + 1, c]), abs(d_smooth[r, c + 1] - d_smooth[r + 1, c])) < 0.055:
+                if max(abs(d_smooth[r, c] - d_smooth[r, c + 1]), abs(d_smooth[r, c] - d_smooth[r + 1, c]), abs(d_smooth[r, c + 1] - d_smooth[r + 1, c])) < jump_thr:
                     idx_list.extend([a, d, b])
             if not (sky_grid[r, c + 1] or sky_grid[r + 1, c] or sky_grid[r + 1, c + 1]):
-                if max(abs(d_smooth[r, c + 1] - d_smooth[r + 1, c]), abs(d_smooth[r + 1, c] - d_smooth[r + 1, c + 1]), abs(d_smooth[r, c + 1] - d_smooth[r + 1, c + 1])) < 0.055:
+                if max(abs(d_smooth[r, c + 1] - d_smooth[r + 1, c]), abs(d_smooth[r + 1, c] - d_smooth[r + 1, c + 1]), abs(d_smooth[r, c + 1] - d_smooth[r + 1, c + 1])) < jump_thr:
                     idx_list.extend([b, d, e])
     indices = np.array(idx_list, dtype=np.uint32)
 
@@ -841,6 +927,7 @@ def reconstruct_house_scene(
         depth_meshes = [build_depth_mesh(analyzed[0]["img"], analyzed[0]["disp"], analyzed[0]["seg"], analyzed[0]["view"], scene_data["roof"]["width"], scene_data["roof"]["depth"], scene_data["roof"]["buildingHeight"])] if include_depth_mesh else []
         elapsed = round(time.time() - t_start, 2)
         scene_data["name"] = "Reconstructed Indoor Twin"
+        scene_data["textures"] = {"front": _img_to_b64(indoor_view["img"], quality=86)}
         scene_data["depthMeshes"] = depth_meshes
         scene_data["meta"] = {
             "elapsedSec": elapsed,
@@ -954,7 +1041,7 @@ def reconstruct_house_scene(
         "neighbors": neighbors,
         "hardware": [],
         "panels": panels,
-        "textures": {},
+        "textures": {"front": _img_to_b64(primary["img"], quality=86)},
         "depthMeshes": depth_meshes,
         "meta": {
             "elapsedSec": elapsed,
