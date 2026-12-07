@@ -1,6 +1,6 @@
 # SolarTwin — Interactive Photo-to-3D Rooftop Solar Digital Twin
 
-Browser + FastAPI AI digital twin: upload 1–2 photos of your house or rooftop (or start from a quick preset) → **Gemini Vision AI** (`gemini-3-flash-preview`) or local offline AI (**Depth Anything V2 Small** + **SegFormer-B0**) → interactive Three.js 3D house & surroundings with snap-to-grid panel placement, real-time Sun/Moon/Night shadows, plain-English shading insights, Street Sightline Preview, and a natural-language Copilot.
+Browser + FastAPI AI digital twin: upload 1–2 photos of your house, rooftop, indoor setup, or yard (or start from a quick preset) → **Gemini Vision AI** or local offline AI (**Depth Anything V2 Small** + **SegFormer-B0**) → interactive Three.js 3D environment with snap-to-grid panel placement, real-time Sun/Moon/Night shadows, plain-English shading insights, Street Sightline Preview, and a natural-language Copilot.
 
 ## Setup & Run
 
@@ -23,5 +23,9 @@ Browser + FastAPI AI digital twin: upload 1–2 photos of your house or rooftop 
 2. **Place & Optimize** – *Auto-Fill Suggested Panels*, *Auto-Optimize Tilt & Layout*, click any panel/tree/obstacle for the floating inspector card, or drag panels with magnetic row/column alignment guides.
 3. **Simulate & Save** – scrub time of day (with **Day / Sunset / Night**, Moon, stars & streetlights), toggle *Summer / Monsoon / Winter*, view green/amber/red sun-health colors and plain-English shading callouts, or align over your photo in **Street Sightline Preview**.
 
-## Conventions
-Metres; origin = roof eave centre (`y = 0` at eave level); `+x` East, `-z` North; azimuth clockwise from North (`180` = South); tilt `0` = flat.
+## Documentation
+- [Architecture & Coordinate System](docs/ARCHITECTURE.md)
+- [HTTP API Reference](docs/API.md)
+- [Troubleshooting & FAQ](docs/TROUBLESHOOTING.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
