@@ -61,6 +61,7 @@ function makePreset(kind = 'terrace') {
     }
     return {
       name: 'Sloped Tile Home',
+      environmentType: 'exterior_house',
       location: { lat: 8.5241, lon: 76.9366, tz: 5.5 },
       roof: { type: 'gable', width: 10.5, depth: 8, buildingHeight: 5.5, pitch: 22, ridgeAxis: 'x', parapetHeight: 0, parapetThickness: 0.2, wallColor: '#ece4d6', roofColor: '#9c523b', groundColor: '#698456' },
       obstacles: [],
@@ -79,6 +80,7 @@ function makePreset(kind = 'terrace') {
       panels.push({ id: 'p' + n++, x: -3.5 + i * 1.4, z, width: 1.13, length: 2.1, tilt: 10, azimuth: 180, wattage: 540 });
     return {
       name: 'Commercial Shed',
+      environmentType: 'exterior_house',
       location: { lat: 8.5241, lon: 76.9366, tz: 5.5 },
       roof: { type: 'shed', width: 16, depth: 11, buildingHeight: 7, pitch: 10, ridgeAxis: 'x', parapetHeight: 0, parapetThickness: 0.2, wallColor: '#cfd6df', roofColor: '#6b7785', groundColor: '#6c7c66' },
       obstacles: [],
@@ -97,6 +99,7 @@ function makePreset(kind = 'terrace') {
     panels.push({ id: 'p' + n++, x: -1.8 + i * 1.2, z, width: 1.13, length: 1.95, tilt: 16, azimuth: 180, wattage: 450 });
   return {
     name: 'Flat Terrace Home',
+    environmentType: 'rooftop',
     location: { lat: 8.5241, lon: 76.9366, tz: 5.5 },
     roof: {
       type: 'flat', width: 10.5, depth: 8.5, buildingHeight: 6.2, pitch: 0, ridgeAxis: 'x',
@@ -133,8 +136,12 @@ function snapshot() { undoStack.push(JSON.stringify(S)); if (undoStack.length > 
 function normalizeScene(raw, prev) {
   const r = raw.roof || {};
   const rtype = ['flat', 'gable', 'hip', 'shed'].includes(r.type) ? r.type : (prev?.roof?.type || 'flat');
+  const envType = ['indoor_room', 'rooftop', 'exterior_house', 'ground_field'].includes(raw.environmentType)
+    ? raw.environmentType
+    : (prev?.environmentType || 'rooftop');
   const out = {
     name: String(raw.name || prev?.name || 'My house'),
+    environmentType: envType,
     location: prev?.location ? { ...prev.location } : { lat: 8.5241, lon: 76.9366, tz: 5.5 },
     roof: {
       type: rtype,
@@ -149,7 +156,7 @@ function normalizeScene(raw, prev) {
       roofColor: String(r.roofColor || prev?.roof?.roofColor || '#cfc8ba'),
       groundColor: String(r.groundColor || prev?.roof?.groundColor || '#6b8558')
     },
-    obstacles: [], wings: [], openings: [], trees: [], neighbors: [], hardware: [], panels: []
+    obstacles: [], wings: [], openings: [], props: [], cables: [], trees: [], neighbors: [], hardware: [], panels: []
   };
   if (raw.location && Number.isFinite(+raw.location.lat) && Number.isFinite(+raw.location.lon))
     out.location = { lat: +raw.location.lat, lon: +raw.location.lon, tz: nz(raw.location.tz, out.location.tz) };
@@ -171,12 +178,37 @@ function normalizeScene(raw, prev) {
     });
   });
   (raw.openings || []).forEach(op => {
+    const wall = { front: 'south', back: 'north' }[op.wall] || op.wall;
     out.openings.push({
-      wall: ['front', 'back', 'east', 'west'].includes(op.wall) ? op.wall : 'front',
+      wall: ['south', 'north', 'east', 'west'].includes(wall) ? wall : 'south',
       kind: op.kind === 'door' ? 'door' : 'window',
       u: nz(op.u, 0), floor: Math.max(0, Math.round(nz(op.floor, 0))),
-      width: clamp(nz(op.width, 1.1), 0.4, 4), height: clamp(nz(op.height, op.kind === 'door' ? 2.1 : 1.3), 0.5, 4)
+      y: op.y !== undefined ? clamp(nz(op.y, 1.5), 0.2, 10) : undefined,
+      mullions: op.mullions !== false,
+      width: clamp(nz(op.width, 1.1), 0.4, 12), height: clamp(nz(op.height, op.kind === 'door' ? 2.1 : 1.3), 0.5, 6)
     });
+  });
+  (raw.props || []).forEach((pr, i) => {
+    out.props.push({
+      id: String(pr.id || 'pr' + (i + 1)),
+      type: String(pr.type || 'other'),
+      x: clamp(nz(pr.x, 0), -40, 40),
+      y: clamp(nz(pr.y, 0), -10, 20),
+      z: clamp(nz(pr.z, 0), -40, 40),
+      width: clamp(nz(pr.width, 0.6), 0.08, 10),
+      depth: clamp(nz(pr.depth, 0.6), 0.08, 10),
+      height: clamp(nz(pr.height, 0.6), 0.08, 10),
+      rotationY: nz(pr.rotationY, 0),
+      color: String(pr.color || '#94a3b8')
+    });
+  });
+  (raw.cables || []).forEach(cb => {
+    if (Array.isArray(cb.points) && cb.points.length >= 2) {
+      out.cables.push({
+        points: cb.points.map(pt => [nz(pt[0], 0), clamp(nz(pt[1], 0.03), 0, 10), nz(pt[2], 0)]),
+        color: String(cb.color || '#18181b')
+      });
+    }
   });
   (raw.trees || []).forEach((t, i) => {
     out.trees.push({
@@ -205,9 +237,9 @@ function normalizeScene(raw, prev) {
     let id = String(p.id || 'p' + (i + 1)); while (seen.has(id)) id += '_';
     seen.add(id);
     out.panels.push({
-      id, x: clamp(nz(p.x, 0), -hw, hw), z: clamp(nz(p.z, 0), -hd, hd),
+      id, x: clamp(nz(p.x, 0), -hw, hw), y: nz(p.y, 0), z: clamp(nz(p.z, 0), -hd, hd),
       width: clamp(nz(p.width, 1.13), 0.4, 3), length: clamp(nz(p.length, 1.95), 0.4, 3.5),
-      tilt: clamp(nz(p.tilt, 16), 0, 75), azimuth: wrap360(nz(p.azimuth, 180)),
+      tilt: clamp(nz(p.tilt, 16), 0, 85), azimuth: wrap360(nz(p.azimuth, 180)),
       wattage: clamp(nz(p.wattage, 450), 100, 800)
     });
   });
@@ -216,6 +248,7 @@ function normalizeScene(raw, prev) {
 
 /* ----------------------------------------------------- roof surface math */
 function roofSurfaceAt(x, z, roof = S.roof) {
+  if (S.environmentType === 'indoor_room' || S.environmentType === 'ground_field') return { y: 0, tilt: 0, azimuth: 180 };
   const hw = roof.width / 2, hd = roof.depth / 2;
   const t = roof.type || 'flat', pitch = roof.pitch || 0, tanP = Math.tan(pitch * RAD);
   if (t === 'flat' || pitch <= 0.1) return { y: 0, tilt: 0, azimuth: 180 };
@@ -700,18 +733,150 @@ function buildSurroundings(W, D, H) {
   }
 }
 
+function buildWallWithCutout(wallName, span, H, thick, wallMat, ops) {
+  const win = ops.find(o => o.wall === wallName && o.kind === 'window');
+  const placeWallPiece = (w, h, xLocal, yCenter) => {
+    if (w < 0.05 || h < 0.05) return;
+    const m = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w, h, thick), wallMat));
+    m.castShadow = m.receiveShadow = true;
+    roofMeshes.push(m);
+    if (wallName === 'north') m.position.set(xLocal, yCenter, 0);
+    else if (wallName === 'west') { m.rotation.y = Math.PI / 2; m.position.set(0, yCenter, -xLocal); }
+    else if (wallName === 'east') { m.rotation.y = Math.PI / 2; m.position.set(0, yCenter, -xLocal); }
+    return m;
+  };
+  const grp = new THREE.Group();
+  if (!win) {
+    const full = placeWallPiece(span, H, 0, H / 2);
+    if (full) grp.add(full);
+    return grp;
+  }
+  const uCenter = Math.abs(win.u) <= 0.5 ? win.u * span : clamp(win.u, -span * 0.4, span * 0.4);
+  const ww = clamp(win.width, 0.8, span - 0.6);
+  const wh = clamp(win.height, 0.8, H - 0.4);
+  const wy = clamp(win.y ?? H * 0.5, wh / 2 + 0.15, H - wh / 2 - 0.15);
+  const xL = uCenter - ww / 2, xR = uCenter + ww / 2;
+  const yB = wy - wh / 2, yT = wy + wh / 2;
+
+  [
+    placeWallPiece(xL - (-span / 2), H, (-span / 2 + xL) / 2, H / 2),
+    placeWallPiece((span / 2) - xR, H, (xR + span / 2) / 2, H / 2),
+    placeWallPiece(ww, yB, uCenter, yB / 2),
+    placeWallPiece(ww, H - yT, uCenter, (yT + H) / 2)
+  ].forEach(p => { if (p) grp.add(p); });
+
+  // Transparent glass + shadow-casting window frame & mullions
+  const glass = new THREE.Mesh(
+    new THREE.BoxGeometry(ww, wh, 0.03),
+    new THREE.MeshPhysicalMaterial({ color: 0xdbeafe, transparent: true, opacity: 0.18, roughness: 0.1 })
+  );
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.7 });
+  const wg = new THREE.Group();
+  wg.add(glass);
+  const cols = Math.max(2, Math.round(ww / 1.1));
+  for (let i = 0; i <= cols; i++) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.06, wh, 0.09), frameMat);
+    bar.position.x = -ww / 2 + (i / cols) * ww;
+    bar.castShadow = true; wg.add(bar); roofMeshes.push(bar);
+  }
+  for (let j = 0; j <= 2; j++) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(ww, 0.06, 0.09), frameMat);
+    bar.position.y = -wh / 2 + (j / 2) * wh;
+    bar.castShadow = true; wg.add(bar); roofMeshes.push(bar);
+  }
+  if (wallName === 'north') wg.position.set(uCenter, wy, 0);
+  else { wg.rotation.y = Math.PI / 2; wg.position.set(0, wy, -uCenter); }
+  grp.add(wg);
+  return grp;
+}
+
+function buildPropsAndCables() {
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x262d36, roughness: 0.5, metalness: 0.4 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0xa47551, roughness: 0.8 });
+  const leafPalette = [0x2f6d34, 0x3b7d3e, 0x255929];
+
+  (S.props || []).forEach((pr, idx) => {
+    const pg = new THREE.Group();
+    const { width: w, depth: d, height: h, color } = pr;
+    if (pr.type === 'power_station') {
+      const body = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.85, d), new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.5 })));
+      body.position.y = h * 0.425;
+      const side = new THREE.Mesh(new THREE.BoxGeometry(w + 0.02, h * 0.65, d * 0.65), new THREE.MeshStandardMaterial({ color: color || '#e86a24', roughness: 0.45 }));
+      side.position.y = h * 0.4;
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(w * 0.7, 0.04, 0.05), darkMetal);
+      handle.position.y = h * 0.92;
+      const screen = new THREE.Mesh(new THREE.BoxGeometry(w * 0.35, h * 0.22, 0.02), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+      screen.position.set(-w * 0.15, h * 0.52, d / 2 + 0.01);
+      body.castShadow = true; pg.add(body, side, handle, screen);
+    } else if (pr.type === 'battery') {
+      const box = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: color || '#1f2329', roughness: 0.55 })));
+      box.position.y = h / 2; box.castShadow = true;
+      const tRed = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.04, 8), new THREE.MeshStandardMaterial({ color: 0xdc2626 }));
+      tRed.position.set(-w * 0.25, h + 0.02, 0);
+      const tBlk = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.04, 8), darkMetal);
+      tBlk.position.set(w * 0.25, h + 0.02, 0);
+      pg.add(box, tRed, tBlk);
+    } else if (pr.type === 'potted_plant') {
+      const pot = addEdges(new THREE.Mesh(new THREE.CylinderGeometry(w * 0.28, w * 0.2, h * 0.26, 12), new THREE.MeshStandardMaterial({ color: 0x9c6244, roughness: 0.85 })));
+      pot.position.y = h * 0.13; pot.castShadow = true; pg.add(pot);
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2;
+        const leaf = new THREE.Mesh(new THREE.ConeGeometry(w * 0.22, h * 0.75, 5), new THREE.MeshStandardMaterial({ color: leafPalette[(idx + i) % 3], roughness: 0.88 }));
+        leaf.position.set(Math.cos(ang) * w * 0.16, h * 0.56, Math.sin(ang) * w * 0.16);
+        leaf.rotation.z = -0.35; leaf.rotation.y = ang; leaf.castShadow = true;
+        pg.add(leaf);
+      }
+    } else if (pr.type === 'board') {
+      const fr = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, h + 0.08, 0.05), woodMat));
+      const cork = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.06), new THREE.MeshStandardMaterial({ color: color || '#b8895a', roughness: 0.9 }));
+      fr.position.y = cork.position.y = h / 2;
+      pg.add(fr, cork);
+    } else if (pr.type === 'table') {
+      const top = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w, 0.06, d), new THREE.MeshStandardMaterial({ color: color || '#e5e7eb', roughness: 0.7 })));
+      top.position.y = h; top.castShadow = top.receiveShadow = true; pg.add(top);
+      for (const lx of [-w * 0.44, w * 0.44]) for (const lz of [-d * 0.4, d * 0.4]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, h, 0.05), darkMetal);
+        leg.position.set(lx, h / 2, lz); leg.castShadow = true; pg.add(leg);
+      }
+    } else if (pr.type === 'water_cooler') {
+      const base = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.72, d), new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.4 })));
+      base.position.y = h * 0.36; base.castShadow = true;
+      const jug = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.38, w * 0.38, h * 0.32, 14), new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 }));
+      jug.position.y = h * 0.88; pg.add(base, jug);
+    } else {
+      const m = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color: color || '#94a3b8', roughness: 0.85 })));
+      m.position.y = h / 2; m.castShadow = m.receiveShadow = true; pg.add(m);
+    }
+    pg.position.set(pr.x, pr.y, pr.z);
+    pg.rotation.y = (pr.rotationY || 0) * RAD;
+    archGroup.add(pg);
+  });
+
+  (S.cables || []).forEach(cb => {
+    const pts = cb.points.map(pt => new THREE.Vector3(pt[0], pt[1], pt[2]));
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.018, 6, false), new THREE.MeshStandardMaterial({ color: cb.color || '#18181b', roughness: 0.6 }));
+    tube.castShadow = true;
+    archGroup.add(tube);
+  });
+}
+
 function rebuild() {
   while (archGroup.children.length) disposeObj(archGroup.children.pop());
+  while (surrGroup.children.length) disposeObj(surrGroup.children.pop());
   while (panelGroup.children.length) disposeObj(panelGroup.children.pop());
   panelMap = new Map(); obstacleMeshes = []; parapetMeshes = []; roofMeshes = []; treeMeshes = []; neighborMeshes = [];
   treeGroupMap = new Map(); obstacleGroupMap = new Map();
+  nightLampMats = []; nightPointLights = [];
 
   const r = S.roof;
   const { width: W, depth: D, buildingHeight: H, parapetHeight: ph, parapetThickness: pt } = r;
   const useTex = $('use-tex').checked;
   const T = envAssets.textures || {};
+  const isIndoor = S.environmentType === 'indoor_room';
+  const isGround = S.environmentType === 'ground_field';
 
-  const wallMat = new THREE.MeshStandardMaterial({ color: r.wallColor || '#e4dccb', roughness: 0.9 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: r.wallColor || '#e4dccb', roughness: 0.9, side: THREE.DoubleSide });
   const roofTexUrl = T.top;
   const roofMat = new THREE.MeshStandardMaterial({
     color: '#ffffff', roughness: 0.9,
@@ -719,39 +884,71 @@ function rebuild() {
     side: THREE.DoubleSide
   });
 
-  const body = addEdges(new THREE.Mesh(new THREE.BoxGeometry(W, H, D), [wallMat, wallMat, roofMat, wallMat, wallMat, wallMat]));
-  body.position.y = -H / 2; body.castShadow = body.receiveShadow = true;
-  archGroup.add(body); roofMeshes.push(body);
-  addFacadeDetails(W, H, D);
-
-  ground.position.y = -H - 0.01;
-  arShadowPlane.position.y = -H - 0.005;
-  groundMat.color.set(r.groundColor || '#6a8458');
-  buildSurroundings(W, D, H);
-
-  if (r.type === 'flat') {
-    const pmat = new THREE.MeshStandardMaterial({ color: r.wallColor || '#dcd4c4', roughness: 0.88 });
-    const capMat = new THREE.MeshStandardMaterial({ color: '#b4aca0', roughness: 0.85 });
-    const addPar = (w, d, x, z, h = ph) => {
-      const m = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), pmat));
-      m.position.set(x, h / 2, z); m.castShadow = m.receiveShadow = true;
-      archGroup.add(m); parapetMeshes.push(m);
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, 0.06, d + 0.06), capMat);
-      cap.position.set(x, h + 0.03, z); archGroup.add(cap);
-    };
-    if (ph > 0.01) {
-      addPar(W, pt, 0, -D / 2 + pt / 2); addPar(W, pt, 0, D / 2 - pt / 2);
-      addPar(pt, D - 2 * pt, -W / 2 + pt / 2, 0); addPar(pt, D - 2 * pt, W / 2 - pt / 2, 0);
-      const pw = pt * 1.65, pph = ph + 0.08;
-      for (const px of [-W / 2 + pw / 2, 0, W / 2 - pw / 2]) { addPar(pw, pw, px, -D / 2 + pw / 2, pph); addPar(pw, pw, px, D / 2 - pw / 2, pph); }
-      addPar(pw, pw, -W / 2 + pw / 2, 0, pph); addPar(pw, pw, W / 2 - pw / 2, 0, pph);
+  if (isIndoor) {
+    // Open-front sunlit 3D room with cutout window mullions that cast real shadows
+    const floor = addEdges(new THREE.Mesh(new THREE.BoxGeometry(W, 0.16, D), roofMat));
+    floor.position.y = -0.08; floor.receiveShadow = true; archGroup.add(floor);
+    const nw = buildWallWithCutout('north', W, H, 0.18, wallMat, S.openings);
+    nw.position.set(0, 0, -D / 2); archGroup.add(nw);
+    const ww = buildWallWithCutout('west', D, H, 0.18, wallMat, S.openings);
+    ww.position.set(-W / 2, 0, 0); archGroup.add(ww);
+    const ew = buildWallWithCutout('east', D, H, 0.18, wallMat, S.openings);
+    ew.position.set(W / 2, 0, 0); archGroup.add(ew);
+    // Warm indoor pendant lights
+    for (const lx of [-W * 0.22, W * 0.22]) {
+      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.8, 6), new THREE.MeshBasicMaterial({ color: 0x334155 }));
+      cord.position.set(lx, H - 0.4, -D * 0.15);
+      const shade = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.22, 16), new THREE.MeshStandardMaterial({ color: 0xe2e8f0, emissive: 0xfff0c2, emissiveIntensity: 0.25 }));
+      shade.position.set(lx, H - 0.85, -D * 0.15);
+      const fill = new THREE.PointLight(0xfff4d6, 0.55, 16);
+      fill.position.set(lx, H - 1.1, -D * 0.15);
+      archGroup.add(cord, shade, fill);
     }
+    ground.position.y = -0.22;
+    arShadowPlane.position.y = -0.005;
+    groundMat.color.set(r.groundColor || '#b8a080');
+    buildPropsAndCables();
+  } else if (isGround) {
+    ground.position.y = -0.01;
+    arShadowPlane.position.y = -0.005;
+    groundMat.color.set(r.groundColor || '#6b8558');
+    buildPropsAndCables();
   } else {
-    const gableWalls = buildGableEndWalls(r, wallMat);
-    if (gableWalls) archGroup.add(gableWalls);
-    const roofMesh = addEdges(new THREE.Mesh(buildSlopedRoofGeometry(r), roofMat));
-    roofMesh.castShadow = roofMesh.receiveShadow = true;
-    archGroup.add(roofMesh); roofMeshes.push(roofMesh);
+    const body = addEdges(new THREE.Mesh(new THREE.BoxGeometry(W, H, D), [wallMat, wallMat, roofMat, wallMat, wallMat, wallMat]));
+    body.position.y = -H / 2; body.castShadow = body.receiveShadow = true;
+    archGroup.add(body); roofMeshes.push(body);
+    addFacadeDetails(W, H, D);
+
+    ground.position.y = -H - 0.01;
+    arShadowPlane.position.y = -H - 0.005;
+    groundMat.color.set(r.groundColor || '#6a8458');
+    buildSurroundings(W, D, H);
+    buildPropsAndCables();
+
+    if (r.type === 'flat') {
+      const pmat = new THREE.MeshStandardMaterial({ color: r.wallColor || '#dcd4c4', roughness: 0.88 });
+      const capMat = new THREE.MeshStandardMaterial({ color: '#b4aca0', roughness: 0.85 });
+      const addPar = (w, d, x, z, h = ph) => {
+        const m = addEdges(new THREE.Mesh(new THREE.BoxGeometry(w, h, d), pmat));
+        m.position.set(x, h / 2, z); m.castShadow = m.receiveShadow = true;
+        archGroup.add(m); parapetMeshes.push(m);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, 0.06, d + 0.06), capMat);
+        cap.position.set(x, h + 0.03, z); archGroup.add(cap);
+      };
+      if (ph > 0.01) {
+        addPar(W, pt, 0, -D / 2 + pt / 2); addPar(W, pt, 0, D / 2 - pt / 2);
+        addPar(pt, D - 2 * pt, -W / 2 + pt / 2, 0); addPar(pt, D - 2 * pt, W / 2 - pt / 2, 0);
+        const pw = pt * 1.65, pph = ph + 0.08;
+        for (const px of [-W / 2 + pw / 2, 0, W / 2 - pw / 2]) { addPar(pw, pw, px, -D / 2 + pw / 2, pph); addPar(pw, pw, px, D / 2 - pw / 2, pph); }
+        addPar(pw, pw, -W / 2 + pw / 2, 0, pph); addPar(pw, pw, W / 2 - pw / 2, 0, pph);
+      }
+    } else {
+      const gableWalls = buildGableEndWalls(r, wallMat);
+      if (gableWalls) archGroup.add(gableWalls);
+      const roofMesh = addEdges(new THREE.Mesh(buildSlopedRoofGeometry(r), roofMat));
+      roofMesh.castShadow = roofMesh.receiveShadow = true;
+      archGroup.add(roofMesh); roofMeshes.push(roofMesh);
+    }
   }
 
   (S.wings || []).forEach(w => {
@@ -890,7 +1087,7 @@ function rebuild() {
     const group = new THREE.Group(); group.add(mesh);
 
     let struts = null;
-    if (r.type === 'flat') {
+    if (r.type === 'flat' && !isIndoor) {
       struts = new THREE.Group();
       const legOffsets = [];
       for (const sx of [-p.width * 0.38, p.width * 0.38]) {
@@ -923,10 +1120,10 @@ function rebuild() {
 function placePanel(p) {
   const e = panelMap.get(p.id); if (!e) return;
   const surf = roofSurfaceAt(p.x, p.z);
-  e.group.position.set(p.x, surf.y, p.z);
+  e.group.position.set(p.x, (p.y || 0) + surf.y, p.z);
   e.group.rotation.y = Math.PI - p.azimuth * RAD;
   e.mesh.rotation.x = p.tilt * RAD;
-  const baseH = S.roof.type === 'flat' ? 0.24 : 0.14;
+  const baseH = S.environmentType === 'indoor_room' ? 0.03 : (S.roof.type === 'flat' ? 0.24 : 0.14);
   e.mesh.position.y = baseH + Math.sin(p.tilt * RAD) * p.length * 0.5;
   if (e.struts?.userData?.legOffsets) {
     const hFront = Math.max(0.12, baseH - 0.12 + 0.04);
@@ -1694,18 +1891,20 @@ $('hour').addEventListener('input', updateSun);
 
 function frameCamera(kind) {
   document.querySelectorAll('[data-cam]').forEach(b => b.classList.toggle('on', b.dataset.cam === kind));
-  const R = Math.max(S.roof.width, S.roof.depth), t = orbit.target.set(0, 0.5, 0);
+  const R = Math.max(S.roof.width, S.roof.depth);
+  const t = orbit.target.set(0, S.environmentType === 'indoor_room' ? 1.5 : 0.5, 0);
   if (kind === 'sun') {
     const s = curSun.alt > 0.08 ? curSun : sunPosition(msAt(12), nz($('lat').value, 8.5), nz($('lon').value, 77));
     const sv = sunVector(Math.max(s.alt, 0.25), s.az).multiplyScalar(R * 2.1);
     camera.position.copy(sv); camera.lookAt(t); orbit.update();
     return;
   }
+  const isoPos = S.environmentType === 'indoor_room' ? [R * 0.45, R * 0.42, R * 1.15] : [R * 1.15, R * 0.85, R * 1.45];
   const pos = {
-    iso: [R * 1.15, R * 0.85, R * 1.45],
-    reset: [R * 1.15, R * 0.85, R * 1.45],
+    iso: isoPos,
+    reset: isoPos,
     top: [0.001, R * 2.15, 0.001]
-  }[kind] || [R * 1.15, R * 0.85, R * 1.45];
+  }[kind] || isoPos;
   camera.position.set(...pos); camera.lookAt(t); orbit.update();
 }
 let playing = false;
