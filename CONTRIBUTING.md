@@ -21,11 +21,12 @@ Thank you for contributing to SolarTwin!
   ```bash
   node --check app.js
   ```
-- Python test suite:
+- Python syntax and test suite:
   ```bash
-  pytest tests
+  python -m py_compile server.py reconstructor.py gemini_reconstruct.py
+  pytest tests -v
   ```
 
 ## Guidelines
 - Never commit `.env` files or API keys.
-- Keep all coordinate math consistent with `app.js` conventions (`+x` East, `+z` South, `y = 0` roof eave plane).
+- Keep all coordinate math consistent with `app.js` conventions (`+x` East, `+z` South, `y = 0` at indoor floor, terrace floor, or roof eave plane depending on `environmentType`).
