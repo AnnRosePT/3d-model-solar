@@ -19,11 +19,12 @@ Browser + FastAPI AI digital twin: upload 1–2 photos of your house, rooftop, i
    ```
 
 ## Guided 3-Step Workflow
-1. **Build Roof** – upload 1–2 photos with angle guidance, or pick a preset (*Flat Terrace*, *Sloped Tile Roof*, *Commercial Shed*).
-2. **Place & Optimize** – *Auto-Fill Suggested Panels*, *Auto-Optimize Tilt & Layout*, click any panel/tree/obstacle for the floating inspector card, or drag panels with magnetic row/column alignment guides.
-3. **Simulate & Save** – scrub time of day (with **Day / Sunset / Night**, Moon, stars & streetlights), toggle *Summer / Monsoon / Winter*, view green/amber/red sun-health colors and plain-English shading callouts, or align over your photo in **Street Sightline Preview**.
+1. **Build Roof / Environment** – upload 1–2 photos of any room, hall, house, rooftop, or open site, or pick a preset (*Flat Terrace*, *Sloped Tile Roof*, *Commercial Shed*, *Sunlit Indoor Hall*).
+2. **Place & Optimize** – *Auto-Fill Suggested Panels*, *Auto-Optimize Tilt & Layout*, click any panel/tree/obstacle/prop for the floating inspector card, drag panels with magnetic row/column guides, or use shortcuts (`Ctrl+Z` undo, `Delete` remove, `Escape` deselect).
+3. **Simulate & Save** – scrub time of day (with **Day / Sunset / Night**, Moon, stars, streetlights & **✨ Particles**), toggle *Summer / Monsoon / Winter*, view **🏛️ 3D Scene Twin**, **🧊 3D Photo Model**, or **📸 Street Sightline Preview**, and export JSON or a **📷 Snapshot** PNG.
 
 ## Documentation
+- [Environment Types & 3D Viewing Modes](docs/INDOOR_AND_3D_MODES.md)
 - [Architecture & Coordinate System](docs/ARCHITECTURE.md)
 - [HTTP API Reference](docs/API.md)
 - [Troubleshooting & FAQ](docs/TROUBLESHOOTING.md)
