@@ -91,6 +91,7 @@ const SCENARIOS = [
 const state = {
   scale: 20, // 20 = 5S4P 405W Simulink, 6 = 3S2P 120W Hardware MVP
   scenarioId: 'healthy',
+  uploadedScenario: null,
   mitigated: false,
   mitigatingAnim: false,
   mitigProgress: 0,
@@ -103,6 +104,169 @@ const state = {
   selectedModIdx: -1,
   hasPhoto: false
 };
+
+// Physics-based series-parallel PV solver with bypass diodes from per-module G_1..G_N
+function solveSeriesParallelArray(irrList, nSeries, nParallel, pScale, vScale, iScale, sunFac, vTempFac, iTempFac) {
+  const vOcArray = 114.2 * vScale * vTempFac;
+  const vOcMod = vOcArray / nSeries;
+  const vMpRatio = 93.14 / 114.2;
+  const iScRef = (4.78 * iScale * sunFac * iTempFac) / nParallel;
+  const pRefStc = 403.97 * pScale * sunFac * vTempFac * iTempFac;
+
+  const steps = 140;
+  let bestP = 0, bestV = vOcArray * vMpRatio, bestI = 0;
+  const pts = [];
+
+  for (let k = 0; k <= steps; k++) {
+    const v = (k / steps) * vOcArray;
+    let totalI = 0;
+    for (let pIdx = 0; pIdx < nParallel; pIdx++) {
+      const strIrr = irrList.slice(pIdx * nSeries, (pIdx + 1) * nSeries).slice().sort((a, b) => b - a);
+      // With bypass diodes: k_active brightest modules carry current up to k_active * vOcMod
+      let bestStrI = 0;
+      for (let mCount = 1; mCount <= strIrr.length; mCount++) {
+        const subVoc = mCount * vOcMod;
+        if (v >= subVoc) continue;
+        const gMin = Math.max(40, strIrr[mCount - 1]);
+        const iScSub = iScRef * (gMin / 1000);
+        const vNorm = v / subVoc;
+        // Single-diode shape calibrated so uniform 1000 W/m² hits ~404 W @ ~93.1 V, ~4.34 A
+        const iCurve = iScSub * (1 - Math.pow(clamp(vNorm, 0, 1), 11.7));
+        if (iCurve > bestStrI) bestStrI = iCurve;
+      }
+      totalI += bestStrI;
+    }
+    const p = v * totalI;
+    pts.push({ v, i: totalI, p });
+    if (p > bestP) { bestP = p; bestV = v; bestI = totalI; }
+  }
+
+  // Normalize peak so healthy 1000 W/m² matches 403.97 W STC scale cleanly
+  const scaleNorm = pRefStc / 403.97;
+  const pAct = clamp(bestP * (403.97 / 403.97), 0, pRefStc * 1.05);
+  // Detect secondary LMPP peaks
+  const lmpps = [];
+  for (let k = 2; k < pts.length - 2; k++) {
+    if (pts[k].p > pts[k - 1].p && pts[k].p > pts[k + 1].p && pts[k].p < bestP * 0.96 && pts[k].p > bestP * 0.35) {
+      lmpps.push({ vFrac: clamp(pts[k].v / vOcArray, 0.1, 0.98), pRatio: pts[k].p / Math.max(1, bestP) });
+    }
+  }
+  return { pAct, vMp: bestV, iMp: bestI, lmpps, normScale: scaleNorm };
+}
+
+function analyzeUploadedSolarPanel(imgEl) {
+  const W = 160, H = 120;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(imgEl, 0, 0, W, H);
+  const px = ctx.getImageData(0, 0, W, H).data;
+
+  const isPv = new Uint8Array(W * H);
+  const lum = new Float32Array(W * H);
+  let pvCount = 0;
+
+  for (let i = 0; i < W * H; i++) {
+    const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
+    lum[i] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const bluePv = b > r + 10 && b >= g + 2 && r < 135 && b < 210;
+    const darkPv = r < 66 && g < 80 && b < 112 && b >= r + 4;
+    if (bluePv || darkPv) {
+      isPv[i] = 1;
+      pvCount++;
+    }
+  }
+
+  const pvFrac = pvCount / (W * H);
+  if (pvFrac < 0.025) {
+    return { detected: false, pvFrac };
+  }
+
+  // Compute robust bounding box (trimming sparse < 4% rows/cols)
+  const rowHits = new Int32Array(H), colHits = new Int32Array(W);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (isPv[y * W + x]) { rowHits[y]++; colHits[x]++; }
+    }
+  }
+  const minRow = Math.max(2, Math.round(W * 0.035));
+  const minCol = Math.max(2, Math.round(H * 0.035));
+  let x0 = W, x1 = 0, y0 = H, y1 = 0;
+  for (let y = 0; y < H; y++) if (rowHits[y] >= minRow) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  for (let x = 0; x < W; x++) if (colHits[x] >= minCol) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+  if (x1 <= x0 + 6 || y1 <= y0 + 6) {
+    return { detected: false, pvFrac };
+  }
+
+  const sampleGrid = (cols, rows) => {
+    const rawL = [];
+    for (let r = 0; r < rows; r++) {
+      for (let col = 0; col < cols; col++) {
+        const sx0 = Math.floor(x0 + (col / cols) * (x1 - x0));
+        const sx1 = Math.ceil(x0 + ((col + 1) / cols) * (x1 - x0));
+        const sy0 = Math.floor(y0 + (r / rows) * (y1 - y0));
+        const sy1 = Math.ceil(y0 + ((r + 1) / rows) * (y1 - y0));
+        let sum = 0, cnt = 0, allSum = 0, allCnt = 0;
+        for (let yy = sy0; yy < sy1; yy++) {
+          for (let xx = sx0; xx < sx1; xx++) {
+            const idx = yy * W + xx;
+            allSum += lum[idx]; allCnt++;
+            if (isPv[idx]) { sum += lum[idx]; cnt++; }
+          }
+        }
+        rawL.push(cnt >= 3 ? (sum / cnt) : (allSum / Math.max(1, allCnt)));
+      }
+    }
+    const sorted = rawL.slice().sort((a, b) => a - b);
+    const refBright = Math.max(0.18, sorted[Math.floor(sorted.length * 0.88)]);
+    // Scene ambient factor ensures darker indoor rooms don't saturate all cells to 1000 W/m²
+    const ambientCeiling = clamp(760 + refBright * 480, 620, 1000);
+    return rawL.map(v => {
+      const ratio = clamp(v / refBright, 0.2, 1.04);
+      return Math.round(clamp(ratio * ambientCeiling, 180, 1000));
+    });
+  };
+
+  const irr20 = sampleGrid(5, 4);
+  const irr6 = sampleGrid(3, 2);
+
+  // Classify fault directly from uploaded panel irradiance map
+  const lowCells = irr20.filter(g => g < 620).length;
+  const minG = Math.min(...irr20), maxG = Math.max(...irr20);
+  const meanG = irr20.reduce((a, b) => a + b, 0) / irr20.length;
+  let elm = 'Normal Operation (GMPP Tracked)';
+  let mitigation = 'None';
+  let removable = false;
+  let faultType = 'none';
+
+  if (maxG - minG <= 110 && meanG >= 820) {
+    elm = 'Normal Operation (GMPP Tracked)'; mitigation = 'None';
+  } else if (lowCells >= 1 && lowCells <= 3 && minG >= 360) {
+    elm = 'Localized Soiling / Shadow Edge'; mitigation = 'Motorized Micro-Fiber Wiper Activated'; removable = true; faultType = 'soiling';
+  } else if (lowCells >= 1 && lowCells <= 3 && minG < 360) {
+    elm = 'Bypass Diode Active (Peak Shift)'; mitigation = 'GMPPT Voltage Sweep Active'; faultType = 'bypass';
+  } else if (lowCells >= 4 && lowCells <= 8 && (maxG - minG) > 220) {
+    elm = 'Edge Vegetation / Mullion Shadow'; mitigation = 'Guarded Edge-Cutter / Tracker Shift'; removable = true; faultType = 'vegetation';
+  } else if (lowCells > 8 && (maxG - minG) > 160) {
+    elm = 'Multi-Peak LMPP Trap (Partial Shade)'; mitigation = 'Deterministic Current-Reference GMPPT'; faultType = 'distributed';
+  } else if (meanG < 720) {
+    elm = 'Low-Irradiance Indoor / Overcast'; mitigation = 'Hold Mitigation (Weather / Ambient)'; faultType = 'clouds';
+  }
+
+  return {
+    detected: true,
+    pvFrac,
+    irr20,
+    irr6,
+    elm,
+    mitigation,
+    removable,
+    faultType,
+    minG,
+    maxG,
+    meanG: Math.round(meanG),
+    shadedCount: lowCells
+  };
+}
 
 // Lambert W principal branch W_0(x) via Halley's method for single-diode PV reference
 function lambertW0(x) {
@@ -131,7 +295,10 @@ function solarIncidenceFactor() {
 }
 
 function computeTelemetry() {
-  const baseScen = SCENARIOS.find(s => s.id === state.scenarioId) || SCENARIOS[0];
+  const isUploaded = state.scenarioId === 'uploaded' && state.uploadedScenario;
+  const baseScen = isUploaded
+    ? state.uploadedScenario
+    : (SCENARIOS.find(s => s.id === state.scenarioId) || SCENARIOS[0]);
   const scen = state.mitigated && baseScen.removable ? SCENARIOS[0] : baseScen;
 
   const isMvp = state.scale === 6;
@@ -150,24 +317,37 @@ function computeTelemetry() {
   const lwRatio = lambertW0(arg) / lambertW0(argRef);
   const pExp = 403.97 * pScale * sunFac * lwRatio * vTempFac * iTempFac;
 
-  const vMp = scen.vMp * vScale * vTempFac;
-  const iMp = scen.iMp * iScale * sunFac * iTempFac;
-  const pAct = scen.pAct * pScale * sunFac * vTempFac * iTempFac;
+  const irrRaw = isMvp ? scen.irr6 : scen.irr20;
+  const irrList = irrRaw.map(g => Math.round(g * sunFac));
+
+  let vMp, iMp, pAct, lmpps;
+  if (isUploaded && !(state.mitigated && baseScen.removable)) {
+    const solved = solveSeriesParallelArray(irrList, isMvp ? 3 : 5, isMvp ? 2 : 4, pScale, vScale, iScale, sunFac, vTempFac, iTempFac);
+    pAct = solved.pAct;
+    vMp = solved.vMp;
+    iMp = solved.iMp;
+    lmpps = solved.lmpps;
+  } else {
+    vMp = scen.vMp * vScale * vTempFac;
+    iMp = scen.iMp * iScale * sunFac * iTempFac;
+    pAct = scen.pAct * pScale * sunFac * vTempFac * iTempFac;
+    lmpps = scen.lmpps || [];
+  }
+
   const residual = pAct - pExp;
   const lossPct = scen.id === 'healthy' || (state.mitigated && baseScen.removable)
     ? 0.0
     : clamp((1 - pAct / Math.max(1e-3, pExp)) * 100, 0, 99.9);
 
-  const irrRaw = isMvp ? scen.irr6 : scen.irr20;
-  const irrList = irrRaw.map(g => Math.round(g * sunFac));
-
   const recoveredW = state.mitigated && baseScen.removable
-    ? (403.97 - baseScen.pAct) * pScale * sunFac * vTempFac * iTempFac
+    ? Math.max(0, pExp - (isUploaded
+      ? solveSeriesParallelArray((isMvp ? baseScen.irr6 : baseScen.irr20).map(g => Math.round(g * sunFac)), isMvp ? 3 : 5, isMvp ? 2 : 4, pScale, vScale, iScale, sunFac, vTempFac, iTempFac).pAct
+      : baseScen.pAct * pScale * sunFac * vTempFac * iTempFac))
     : 0;
 
   return {
     baseScen,
-    scen,
+    scen: { ...scen, lmpps },
     isMvp,
     pScale,
     vScale,
@@ -485,6 +665,34 @@ function buildPhotoEnvironment(imgEl, imgUrl) {
 
   $('dt-photo-badge').classList.remove('hidden');
   state.hasPhoto = true;
+
+  // Extract live solar panel telemetry directly from the uploaded panel pixels
+  const analysis = analyzeUploadedSolarPanel(imgEl);
+  if (analysis.detected) {
+    state.uploadedScenario = {
+      id: 'uploaded',
+      title: 'Uploaded Panel Photo (Live)',
+      sub: `Extracted from uploaded PV (${analysis.shadedCount}/20 shaded · avg ${analysis.meanG} W/m²)`,
+      elm: analysis.elm,
+      mitigation: analysis.mitigation,
+      removable: analysis.removable,
+      faultType: analysis.faultType,
+      irr20: analysis.irr20,
+      irr6: analysis.irr6,
+      lmpps: []
+    };
+    state.scenarioId = 'uploaded';
+    state.mitigated = false;
+    state.mitigatingAnim = false;
+    $('dt-recovery-badge').classList.add('hidden');
+    $('dt-photo-badge').textContent = `Uploaded PV Telemetry Active · ${(analysis.pvFrac * 100).toFixed(1)}% PV area`;
+    renderScenarioButtons();
+    refreshAll();
+  } else {
+    state.uploadedScenario = null;
+    $('dt-photo-badge').textContent = '3D Site Environment Active (No PV panel detected in photo)';
+    renderScenarioButtons();
+  }
 }
 
 async function handleSitePhoto(file) {
@@ -494,7 +702,7 @@ async function handleSitePhoto(file) {
   img.onload = () => { buildPhotoEnvironment(img, url); };
   img.src = url;
 
-  // Also send to /api/reconstruct to build AI Depth Mesh relief backdrop when available
+  // Also send to /api/reconstruct to extract detected panel tilt & orientation
   try {
     const fd = new FormData();
     fd.append('photos', file);
@@ -504,15 +712,22 @@ async function handleSitePhoto(file) {
     const r = await fetch('/api/reconstruct', { method: 'POST', body: fd });
     if (r.ok) {
       const d = await r.json();
-      if (d.roof?.tiltDeg) {
-        state.arrTilt = clamp(Math.round(d.roof.tiltDeg), 0, 75);
+      const firstPanel = d.panels?.[0];
+      const detectedTilt = firstPanel?.tilt ?? d.roof?.tiltDeg;
+      if (Number.isFinite(+detectedTilt)) {
+        state.arrTilt = clamp(Math.round(+detectedTilt), 0, 75);
         $('sl-arr-tilt').value = String(state.arrTilt);
         $('val-arr-tilt').textContent = `${state.arrTilt}°`;
-        buildArray();
-        refreshAll();
       }
+      if (Number.isFinite(+firstPanel?.azimuth)) {
+        state.arrRot = ((Math.round(+firstPanel.azimuth) % 360) + 360) % 360;
+        $('sl-arr-rot').value = String(state.arrRot);
+        $('val-arr-rot').textContent = `${state.arrRot}°`;
+      }
+      buildArray();
+      refreshAll();
     }
-  } catch { /* offline fallback already built via luminance relief */ }
+  } catch { /* offline client-side pixel telemetry already active */ }
 }
 
 /* ------------------------------------------- Interactive P-V & P-I Charts */
@@ -635,6 +850,22 @@ function drawChart(canvasEl, pts, xKey, xMax, xUnit, gmpp, lmpps, pMax) {
 function renderScenarioButtons() {
   const wrap = $('dt-scenarios');
   wrap.innerHTML = '';
+  if (state.uploadedScenario) {
+    const u = state.uploadedScenario;
+    const ub = document.createElement('button');
+    ub.className = 'scen-btn uploaded-full' + (state.scenarioId === 'uploaded' ? ' on' : '');
+    ub.innerHTML = `<span class="scen-title">📷 ${u.title}</span><span class="scen-meta">${u.sub}</span>`;
+    ub.onclick = () => {
+      state.scenarioId = 'uploaded';
+      state.mitigated = false;
+      state.mitigatingAnim = false;
+      state.mitigProgress = 0;
+      $('dt-recovery-badge').classList.add('hidden');
+      renderScenarioButtons();
+      refreshAll();
+    };
+    wrap.appendChild(ub);
+  }
   SCENARIOS.forEach((s, idx) => {
     const b = document.createElement('button');
     b.className = 'scen-btn' + (s.id === state.scenarioId ? ' on' : '');
