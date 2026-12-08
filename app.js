@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { initLuminousPanel, setUploadedPhotoPVFromUrl } from './luminous_panel.js?v=1';
 
 /* =====================================================================
    SolarTwin — Interactive Rooftop Solar Digital Twin
@@ -2070,6 +2071,7 @@ async function reconstructLocalAI() {
     const envLabel = { indoor_room: '3D room/hall', rooftop: '3D rooftop', exterior_house: '3D house & yard', ground_field: '3D ground site' }[S.environmentType] || '3D scene';
     const via = data.meta?.provider === 'gemini' ? 'Gemini Vision' : 'Local 3D AI';
     setStatus(`Built ${envLabel} via ${via} (${S.props.length} objects, ${S.panels.length} panels, ${S.openings.length} openings). Use "🧊 3D Photo Model" for the sculpted photo relief.`, 'ok');
+    if (uploadedPhotos[0]?.url) setUploadedPhotoPVFromUrl(uploadedPhotos[0].url);
     if (S.environmentType !== 'indoor_room' || S.panels.length > 0) goStep(2);
   } catch (e) { setStatus(String(e.message || e), 'err'); }
   $('btn-recon').disabled = false;
@@ -2315,5 +2317,16 @@ function loop() {
 
 /* ------------------------------------------------------------------ boot */
 const now = new Date(); $('date').value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-loadLocation(); setMode('translate'); setLayerMode('arch'); resize(); rebuild(); frameCamera('iso'); loop(); checkBackend();
+loadLocation(); setMode('translate'); setLayerMode('arch'); rebuild(); frameCamera('iso'); loop(); checkBackend();
+initLuminousPanel({
+  onVisual: tel => {
+    if (!S.panels.length || !tel?.irrList?.length) return;
+    S.panels.forEach((p, idx) => {
+      const g = tel.irrList[idx % tel.irrList.length] ?? 1000;
+      panelHealthMap.set(p.id, g >= 850 ? 1.0 : (g >= 450 ? 0.78 : 0.45));
+    });
+    paintSelection();
+  }
+});
+resize();
 window.__solartwin = { get S() { return S; }, simulateDay, simulateYear, sunPosition, dateParts, roofSurfaceAt };

@@ -169,8 +169,8 @@ async def prompt_endpoint(body: dict = Body(...)) -> JSONResponse:
 @app.get("/digital-twin")
 @app.get("/digital-twin/")
 def digital_twin_page() -> FileResponse:
-    """Serve the Luminous Core Physics-Informed Digital Twin dashboard."""
-    return FileResponse(BASE_DIR / "digital-twin.html")
+    """Serve the unified SolarTwin + Luminous Core Digital Twin studio."""
+    return FileResponse(BASE_DIR / "index.html")
 
 
 app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")
