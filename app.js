@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { initLuminousPanel, setUploadedPhotoPVFromUrl } from './luminous_panel.js?v=1';
+import { initLuminousPanel, setSunElevationFrom3D, setUploadedPhotoPVFromUrl, syncLuminousScene } from './luminous_panel.js?v=2';
+let lastReconMeta = null;
+let lcDrivingSun = false;
 
 /* =====================================================================
    SolarTwin — Interactive Rooftop Solar Digital Twin
@@ -1696,6 +1698,7 @@ function updateSun() {
   $('sun-info').textContent = up
     ? `☀ ${(s.alt / RAD).toFixed(0)}° alt`
     : (moonUp ? `☾ Moon ${(mn.alt / RAD).toFixed(0)}°` : '★ Night');
+  if (!lcDrivingSun && up) setSunElevationFrom3D(s.alt / RAD);
   runLive();
 }
 
@@ -1836,6 +1839,9 @@ function liveNow() {
   paintSelection();
   const sunPct = wc > 0 ? Math.round((w / wc) * 100) : 100;
   el.innerHTML = `<b>${(w / 1000).toFixed(2)} kW</b> right now<br>${sunPct}% unshaded sun · ${kwp.toFixed(2)} kWp`;
+  if (!$('lc-drawer').classList.contains('hidden')) {
+    syncLuminousScene({ scene: S, selIds: [...sel], meta: lastReconMeta, healthMap: panelHealthMap });
+  }
 }
 
 /* ------------------------------------------------------------- results UI */
@@ -2058,6 +2064,7 @@ async function reconstructLocalAI() {
     if (!res.ok) throw new Error('Server ' + res.status + ': ' + (await res.text()).slice(0, 240));
     const data = await res.json();
     envAssets = { textures: data.textures || {}, depthMeshes: data.depthMeshes || [] };
+    lastReconMeta = data.meta || null;
     S = normalizeScene(data, S);
     sel.clear(); selObject = null; panelHealthMap.clear();
     rebuild(); rebuildDepthMeshes();
@@ -2071,7 +2078,8 @@ async function reconstructLocalAI() {
     const envLabel = { indoor_room: '3D room/hall', rooftop: '3D rooftop', exterior_house: '3D house & yard', ground_field: '3D ground site' }[S.environmentType] || '3D scene';
     const via = data.meta?.provider === 'gemini' ? 'Gemini Vision' : 'Local 3D AI';
     setStatus(`Built ${envLabel} via ${via} (${S.props.length} objects, ${S.panels.length} panels, ${S.openings.length} openings). Use "🧊 3D Photo Model" for the sculpted photo relief.`, 'ok');
-    if (uploadedPhotos[0]?.url) setUploadedPhotoPVFromUrl(uploadedPhotos[0].url);
+    syncLuminousScene({ scene: S, selIds: [...sel], meta: lastReconMeta, healthMap: panelHealthMap });
+    if (uploadedPhotos[0]?.url) setUploadedPhotoPVFromUrl(uploadedPhotos[0].url, lastReconMeta);
     if (S.environmentType !== 'indoor_room' || S.panels.length > 0) goStep(2);
   } catch (e) { setStatus(String(e.message || e), 'err'); }
   $('btn-recon').disabled = false;
@@ -2123,6 +2131,7 @@ function syncUI(light = false) {
 
   if (!jsonFocus && !light) $('json').value = JSON.stringify(S, null, 1);
   $('results').querySelectorAll('tr[data-id]').forEach(tr => tr.classList.toggle('sel', sel.has(tr.dataset.id)));
+  syncLuminousScene({ scene: S, selIds: [...sel], meta: lastReconMeta, healthMap: panelHealthMap });
 }
 
 $('insp-close').onclick = () => { sel.clear(); selObject = null; paintSelection(); updatePivot(); syncUI(); };
@@ -2321,12 +2330,44 @@ loadLocation(); setMode('translate'); setLayerMode('arch'); rebuild(); frameCame
 initLuminousPanel({
   onVisual: tel => {
     if (!S.panels.length || !tel?.irrList?.length) return;
-    S.panels.forEach((p, idx) => {
-      const g = tel.irrList[idx % tel.irrList.length] ?? 1000;
-      panelHealthMap.set(p.id, g >= 850 ? 1.0 : (g >= 450 ? 0.78 : 0.45));
-    });
-    paintSelection();
+    if (tel.lossPct > 0.5 || tel.mitigated) {
+      S.panels.forEach((p, idx) => {
+        if (tel.mitigated) {
+          panelHealthMap.set(p.id, 1.0);
+        } else {
+          const g = tel.irrList[idx % tel.irrList.length] ?? 1000;
+          panelHealthMap.set(p.id, g >= 850 ? 1.0 : (g >= 450 ? 0.78 : 0.45));
+        }
+      });
+      paintSelection();
+    }
+  },
+  onSunChange: elDeg => {
+    lcDrivingSun = true;
+    curSun = { alt: elDeg * RAD, az: curSun.az || Math.PI };
+    const v = sunVector(curSun.alt, curSun.az);
+    sunLight.visible = true;
+    sunLight.position.copy(v).multiplyScalar(68); sunLight.target.updateMatrixWorld();
+    sunMarker.position.copy(v).multiplyScalar(25); sunMarker.visible = true;
+    skyUniforms.uSunDir.value.copy(v);
+    $('sun-info').textContent = `☀ ${elDeg}° alt`;
+    runLive();
+    lcDrivingSun = false;
+  },
+  onSelectPanels: ids => {
+    sel.clear();
+    ids.forEach(id => sel.add(id));
+    selObject = null;
+    paintSelection(); updatePivot(); syncUI();
+  },
+  onEditPanel: patch => {
+    const targets = selectedPanels();
+    if (!targets.length) return;
+    snapshot();
+    targets.forEach(p => { Object.assign(p, patch); placePanel(p); });
+    syncUI(); runLive();
   }
 });
+syncLuminousScene({ scene: S, selIds: [...sel], meta: lastReconMeta, healthMap: panelHealthMap });
 resize();
 window.__solartwin = { get S() { return S; }, simulateDay, simulateYear, sunPosition, dateParts, roofSurfaceAt };

@@ -6,7 +6,7 @@
 <title>SolarTwin — Interactive Rooftop Solar Digital Twin</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 <script type="importmap">
 { "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }
 </script>
@@ -286,18 +286,55 @@
     <button id="lc-close" title="Close Telemetry Panel">×</button>
   </div>
 
-  <div class="lc-scale-toggle" role="group" aria-label="Array scale selector">
-    <button id="lc-scale-20" class="lc-scale-btn on">20-Panel Simulink (5S4P · 405W)</button>
-    <button id="lc-scale-6" class="lc-scale-btn">6-Panel Hardware MVP (3S2P · 120W)</button>
+  <div class="lc-scale-toggle three" role="group" aria-label="Array scale selector">
+    <button id="lc-scale-photo" class="lc-scale-btn" title="Exact measurements & wattage from uploaded photo / 3D scene">📷 Photo / 3D Array</button>
+    <button id="lc-scale-20" class="lc-scale-btn on">20-Panel (5S4P · 405W)</button>
+    <button id="lc-scale-6" class="lc-scale-btn">6-Panel MVP (3S2P · 120W)</button>
+  </div>
+
+  <div id="lc-meas-card" class="lc-card lc-meas">
+    <div class="lc-card-head">
+      <h3>Uploaded Scene Measurements</h3>
+      <span id="lc-meas-source">Preset Scene</span>
+    </div>
+    <div class="lc-meas-grid">
+      <div class="lc-meas-item"><span>Dimensions</span><strong id="lc-meas-env">—</strong></div>
+      <div class="lc-meas-item"><span>Detected Array</span><strong id="lc-meas-array">—</strong></div>
+      <div class="lc-meas-item"><span>Orientation</span><strong id="lc-meas-orient">—</strong></div>
+      <div class="lc-meas-item"><span>Scene Detail</span><strong id="lc-meas-detail">—</strong></div>
+    </div>
   </div>
 
   <div class="lc-sliders">
-    <label><span>Sun Elevation</span><strong id="lc-val-sun">68°</strong>
+    <label><span>Sun Elevation (3D Sun)</span><strong id="lc-val-sun">68°</strong>
       <input type="range" id="lc-sun-el" min="15" max="90" step="1" value="68">
     </label>
     <label><span>Cell Temp</span><strong id="lc-val-temp">25°C</strong>
       <input type="range" id="lc-temp" min="15" max="55" step="1" value="25">
     </label>
+  </div>
+
+  <div id="lc-panel-card" class="lc-card">
+    <div class="lc-card-head">
+      <h3>Panel Selection (3D Sync)</h3>
+      <button id="lc-btn-sel-all" class="lc-mini-btn">Select All</button>
+    </div>
+    <div id="lc-panel-list" class="lc-panel-list"></div>
+    <div id="lc-panel-ctrl" class="lc-panel-ctrl hidden">
+      <label>Tilt <strong id="lc-p-tilt-val">18°</strong>
+        <input type="range" id="lc-p-tilt" min="0" max="85" step="1">
+      </label>
+      <label>Azimuth <strong id="lc-p-az-val">180°</strong>
+        <input type="range" id="lc-p-az" min="0" max="360" step="1">
+      </label>
+      <label>Wattage
+        <select id="lc-p-watt">
+          <option value="400">400 W</option>
+          <option value="450">450 W</option>
+          <option value="540">540 W</option>
+        </select>
+      </label>
+    </div>
   </div>
 
   <div class="lc-card">
@@ -367,6 +404,6 @@
     <div id="lc-irr-grid" class="lc-irr-grid"></div>
   </div>
 </aside>
-<script type="module" src="app.js?v=7"></script>
+<script type="module" src="app.js?v=8"></script>
 </body>
 </html>

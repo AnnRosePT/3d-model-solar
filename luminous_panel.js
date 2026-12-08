@@ -1,6 +1,7 @@
-/* Luminous Core — Physics-Informed Solar PV Telemetry & Mitigation Module */
+/* Luminous Core — Unified Physics-Informed Telemetry, Measurements & Panel Selector */
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const RAD = Math.PI / 180;
 
 export const LC_SCENARIOS = [
   {
@@ -84,17 +85,26 @@ export const LC_SCENARIOS = [
 ];
 
 const state = {
-  scale: 20, // 20 = 5S4P 405W Simulink, 6 = 3S2P 120W Hardware MVP
+  scale: 20, // 'photo' | 20 | 6
   scenarioId: 'healthy',
   uploadedScenario: null,
   mitigated: false,
   mitigatingAnim: false,
   sunEl: 68,
   tempC: 25,
-  selectedModIdx: -1
+  selectedModIdx: -1,
+  scene: null,
+  selIds: [],
+  healthMap: new Map(),
+  meta: null
 };
 
-let onVisualHook = () => {};
+let hooks = {
+  onVisual: () => {},
+  onSunChange: () => {},
+  onSelectPanels: () => {},
+  onEditPanel: () => {}
+};
 let lastCurveData = null;
 
 function lambertW0(x) {
@@ -110,14 +120,14 @@ function lambertW0(x) {
   return w;
 }
 
-function solveSeriesParallelArray(irrList, nSeries, nParallel, pScale, vScale, iScale, sunFac, vTempFac, iTempFac) {
-  const vOcArray = 114.2 * vScale * vTempFac;
-  const vOcMod = vOcArray / nSeries;
-  const iScRef = (4.78 * iScale * sunFac * iTempFac) / nParallel;
-  const pRefStc = 403.97 * pScale * sunFac * vTempFac * iTempFac;
+function solveSeriesParallelArray(irrList, nSeries, nParallel, pNomRef, vNomRef, sunFac, vTempFac, iTempFac) {
+  const vOcArray = vNomRef * (114.2 / 93.14) * vTempFac;
+  const vOcMod = vOcArray / Math.max(1, nSeries);
+  const iScRef = ((pNomRef / Math.max(1, vNomRef)) * (4.78 / 4.34) * sunFac * iTempFac) / Math.max(1, nParallel);
+  const pRefStc = pNomRef * sunFac * vTempFac * iTempFac;
 
   const steps = 140;
-  let bestP = 0, bestV = vOcArray * (93.14 / 114.2), bestI = 0;
+  let bestP = 0, bestV = vNomRef * vTempFac, bestI = 0;
   const pts = [];
 
   for (let k = 0; k <= steps; k++) {
@@ -230,7 +240,16 @@ export function analyzeUploadedPhotoPV(imgEl) {
   return { detected: true, pvFrac, irr20, irr6, elm, mitigation, removable, faultType, meanG: Math.round(meanG), shadedCount: lowCells };
 }
 
-export function setUploadedPhotoPVFromUrl(url) {
+function setScaleMode(mode) {
+  state.scale = mode;
+  $('lc-scale-photo').classList.toggle('on', mode === 'photo');
+  $('lc-scale-20').classList.toggle('on', mode === 20);
+  $('lc-scale-6').classList.toggle('on', mode === 6);
+  refreshLuminous();
+}
+
+export function setUploadedPhotoPVFromUrl(url, meta = null) {
+  if (meta) state.meta = meta;
   if (!url) return;
   const img = new Image();
   img.onload = () => {
@@ -254,15 +273,104 @@ export function setUploadedPhotoPVFromUrl(url) {
       $('lc-recovery-badge').classList.add('hidden');
       $('lc-drawer').classList.remove('hidden');
       $('btn-lc-toggle').classList.add('on');
+      setScaleMode('photo');
       renderScenarioButtons();
-      refreshLuminous();
     } else {
       state.uploadedScenario = null;
+      setScaleMode('photo');
       renderScenarioButtons();
-      refreshLuminous();
     }
+    refreshLuminous();
   };
   img.src = url;
+}
+
+export function syncLuminousScene({ scene, selIds = [], meta = null, healthMap = null } = {}) {
+  if (scene) state.scene = scene;
+  state.selIds = selIds || [];
+  if (meta) state.meta = meta;
+  if (healthMap) state.healthMap = healthMap;
+  renderMeasurementsAndPanels();
+  refreshLuminous();
+}
+
+export function setSunElevationFrom3D(elDeg) {
+  const rounded = clamp(Math.round(elDeg), 15, 90);
+  if (state.sunEl === rounded) return;
+  state.sunEl = rounded;
+  $('lc-sun-el').value = String(rounded);
+  $('lc-val-sun').textContent = `${rounded}°`;
+  refreshLuminous();
+}
+
+function arrayGeometrySummary() {
+  const panels = state.scene?.panels || [];
+  const count = panels.length;
+  const totalWp = panels.reduce((a, p) => a + (p.wattage || 450), 0);
+  const avgTilt = count ? panels.reduce((a, p) => a + (p.tilt ?? 18), 0) / count : 22;
+  const avgAz = count ? panels.reduce((a, p) => a + (p.azimuth ?? 180), 0) / count : 180;
+
+  const sEl = state.sunEl * RAD;
+  const sAz = 180 * RAD;
+  const t = avgTilt * RAD;
+  const pAz = avgAz * RAD;
+  const sv = [Math.sin(sAz) * Math.cos(sEl), Math.sin(sEl), -Math.cos(sAz) * Math.cos(sEl)];
+  const nv = [Math.sin(pAz) * Math.sin(t), Math.cos(t), -Math.cos(pAz) * Math.sin(t)];
+  const cosInc = Math.max(0.18, sv[0] * nv[0] + sv[1] * nv[1] + sv[2] * nv[2]);
+  return { count, totalWp, avgTilt, avgAz, cosInc };
+}
+
+function renderMeasurementsAndPanels() {
+  const s = state.scene;
+  if (!s) return;
+  const r = s.roof || {};
+  const envLabels = { indoor_room: 'Indoor Hall', rooftop: 'Rooftop', exterior_house: 'Exterior House', ground_field: 'Ground Site' };
+  const envName = envLabels[s.environmentType] || 'Site';
+  $('lc-meas-env').textContent = `${envName} · ${Number(r.width || 10).toFixed(1)}×${Number(r.depth || 8).toFixed(1)}×${Number(r.buildingHeight || 4).toFixed(1)} m`;
+
+  const geom = arrayGeometrySummary();
+  $('lc-meas-array').textContent = geom.count ? `${geom.count} panel${geom.count > 1 ? 's' : ''} · ${Math.round(geom.totalWp)} Wp` : '0 panels detected';
+  $('lc-meas-orient').textContent = geom.count ? `Tilt ${Math.round(geom.avgTilt)}° · Az ${Math.round(geom.avgAz)}°` : '—';
+  const details = [];
+  if ((s.props || []).length) details.push(`${s.props.length} props`);
+  if ((s.openings || []).length) details.push(`${s.openings.length} openings`);
+  if ((s.cables || []).length) details.push(`${s.cables.length} cables`);
+  if ((s.trees || []).length) details.push(`${s.trees.length} trees`);
+  $('lc-meas-detail').textContent = details.length ? details.join(' · ') : 'No obstacles';
+  const srcText = state.meta?.provider === 'gemini' ? 'Gemini Vision AI' : (state.meta ? 'Local 3D AI' : 'Preset Scene');
+  $('lc-meas-source').textContent = srcText;
+
+  const list = $('lc-panel-list');
+  list.innerHTML = '';
+  const panels = s.panels || [];
+  if (!panels.length) {
+    list.innerHTML = '<span style="font-size:10.5px;color:#94a3b8">No solar panels in scene — click "+ Add Panel" in Step 2.</span>';
+    $('lc-panel-ctrl').classList.add('hidden');
+    return;
+  }
+
+  panels.forEach(p => {
+    const isSel = state.selIds.includes(p.id);
+    const lit = state.healthMap.get(p.id);
+    const litTxt = lit !== undefined ? ` · ${Math.round(lit * 100)}% sun` : '';
+    const b = document.createElement('button');
+    b.className = 'lc-pchip' + (isSel ? ' sel' : '');
+    b.innerHTML = `<strong>${p.id}</strong> (${p.wattage || 450}W)<small>${Math.round(p.tilt)}° tilt · ${Math.round(p.azimuth)}°${litTxt}</small>`;
+    b.onclick = () => hooks.onSelectPanels([p.id]);
+    list.appendChild(b);
+  });
+
+  const firstSel = panels.find(p => state.selIds.includes(p.id));
+  if (firstSel) {
+    $('lc-panel-ctrl').classList.remove('hidden');
+    $('lc-p-tilt').value = String(clamp(Math.round(firstSel.tilt), 0, 85));
+    $('lc-p-tilt-val').textContent = `${Math.round(firstSel.tilt)}°`;
+    $('lc-p-az').value = String(Math.round(firstSel.azimuth));
+    $('lc-p-az-val').textContent = `${Math.round(firstSel.azimuth)}°`;
+    $('lc-p-watt').value = String(firstSel.wattage || 450);
+  } else {
+    $('lc-panel-ctrl').classList.add('hidden');
+  }
 }
 
 export function computeLuminousTelemetry() {
@@ -272,26 +380,42 @@ export function computeLuminousTelemetry() {
     : (LC_SCENARIOS.find(s => s.id === state.scenarioId) || LC_SCENARIOS[0]);
   const scen = state.mitigated && baseScen.removable ? LC_SCENARIOS[0] : baseScen;
 
+  const isPhotoScale = state.scale === 'photo';
   const isMvp = state.scale === 6;
-  const pScale = isMvp ? 120 / 405 : 1.0;
-  const vScale = isMvp ? 3 / 5 : 1.0;
+  const geom = arrayGeometrySummary();
+
+  let pNomRef = 403.97, vNomRef = 93.14, nSeries = 5, nParallel = 4;
+  if (isPhotoScale && geom.count > 0) {
+    pNomRef = geom.totalWp;
+    nSeries = Math.min(8, Math.max(1, geom.count <= 4 ? geom.count : Math.ceil(geom.count / 2)));
+    nParallel = Math.max(1, Math.round(geom.count / nSeries));
+    vNomRef = 37.2 * nSeries;
+  } else if (isMvp) {
+    pNomRef = 403.97 * (120 / 405);
+    vNomRef = 93.14 * (3 / 5);
+    nSeries = 3; nParallel = 2;
+  }
+
+  const pScale = pNomRef / 403.97;
+  const vScale = vNomRef / 93.14;
   const iScale = pScale / vScale;
 
-  // At default sunEl = 68 deg -> sin(68)/sin(68) = 1.0
-  const sunFac = clamp(Math.sin((state.sunEl * Math.PI) / 180) / Math.sin((68 * Math.PI) / 180), 0.28, 1.08);
+  const sunFac = isPhotoScale && geom.count > 0
+    ? clamp(geom.cosInc / Math.sin(68 * RAD), 0.25, 1.08)
+    : clamp(Math.sin(state.sunEl * RAD) / Math.sin(68 * RAD), 0.28, 1.08);
   const dT = state.tempC - 25;
   const vTempFac = 1 - 0.0032 * dT;
   const iTempFac = 1 + 0.0005 * dT;
 
   const lwRatio = lambertW0(Math.max(0.01, 2.2e5 * sunFac)) / lambertW0(2.2e5);
-  const pExp = 403.97 * pScale * sunFac * lwRatio * vTempFac * iTempFac;
+  const pExp = pNomRef * sunFac * lwRatio * vTempFac * iTempFac;
 
   const irrRaw = isMvp ? scen.irr6 : scen.irr20;
   const irrList = irrRaw.map(g => Math.round(g * sunFac));
 
   let vMp, iMp, pAct, lmpps;
-  if (isUploaded && !(state.mitigated && baseScen.removable)) {
-    const solved = solveSeriesParallelArray(irrList, isMvp ? 3 : 5, isMvp ? 2 : 4, pScale, vScale, iScale, sunFac, vTempFac, iTempFac);
+  if ((isUploaded || isPhotoScale) && !(state.mitigated && baseScen.removable)) {
+    const solved = solveSeriesParallelArray(irrList, nSeries, nParallel, pNomRef, vNomRef, sunFac, vTempFac, iTempFac);
     pAct = solved.pAct; vMp = solved.vMp; iMp = solved.iMp; lmpps = solved.lmpps;
   } else {
     vMp = scen.vMp * vScale * vTempFac;
@@ -306,19 +430,17 @@ export function computeLuminousTelemetry() {
     : clamp((1 - pAct / Math.max(1e-3, pExp)) * 100, 0, 99.9);
 
   const recoveredW = state.mitigated && baseScen.removable
-    ? Math.max(0, pExp - (isUploaded
-      ? solveSeriesParallelArray((isMvp ? baseScen.irr6 : baseScen.irr20).map(g => Math.round(g * sunFac)), isMvp ? 3 : 5, isMvp ? 2 : 4, pScale, vScale, iScale, sunFac, vTempFac, iTempFac).pAct
-      : baseScen.pAct * pScale * sunFac * vTempFac * iTempFac))
+    ? Math.max(0, pExp - solveSeriesParallelArray((isMvp ? baseScen.irr6 : baseScen.irr20).map(g => Math.round(g * sunFac)), nSeries, nParallel, pNomRef, vNomRef, sunFac, vTempFac, iTempFac).pAct)
     : 0;
 
-  return { baseScen, scen: { ...scen, lmpps }, isMvp, pScale, vScale, iScale, sunFac, vTempFac, pAct, pExp, residual, vMp, iMp, lossPct, irrList, recoveredW };
+  return { baseScen, scen: { ...scen, lmpps }, isPhotoScale, isMvp, geom, nSeries, nParallel, pNomRef, vNomRef, pScale, vScale, iScale, sunFac, vTempFac, pAct, pExp, residual, vMp, iMp, lossPct, irrList, recoveredW };
 }
 
 function buildCurveSamples(tel) {
-  const { scen, pAct, vMp, iMp, vScale, iScale, sunFac, vTempFac } = tel;
-  const vOc = 114.2 * vScale * vTempFac;
-  const iSc = 4.78 * iScale * sunFac;
-  const lmpps = (scen.lmpps || []).map(l => ({ v: clamp(l.vFrac * vOc, 6, vOc - 4), p: l.pRatio * pAct }));
+  const { scen, pAct, vMp, iMp, vNomRef, pNomRef, sunFac, vTempFac } = tel;
+  const vOc = vNomRef * (114.2 / 93.14) * vTempFac;
+  const iSc = (pNomRef / Math.max(1, vNomRef)) * (4.78 / 4.34) * sunFac;
+  const lmpps = (scen.lmpps || []).map(l => ({ v: clamp(l.vFrac * vOc, 4, vOc - 3), p: l.pRatio * pAct }));
   const pts = [];
   const N = 72;
   for (let k = 0; k <= N; k++) {
@@ -332,12 +454,12 @@ function buildCurveSamples(tel) {
       for (const lp of lmpps) p = Math.max(p, lp.p * Math.exp(-Math.pow((v - lp.v) / (vOc * 0.075), 2)));
       if (Math.abs(v - vMp) < vOc / N) p = pAct;
     }
-    pts.push({ v, i: v > 1.2 ? clamp(p / v, 0, iSc * 1.06) : iSc, p });
+    pts.push({ v, i: v > 1.0 ? clamp(p / v, 0, iSc * 1.08) : iSc, p });
   }
   pts.push({ v: vMp, i: iMp, p: pAct });
   pts.sort((a, b) => a.v - b.v);
-  const lmppMarkers = lmpps.map(lp => ({ v: lp.v, p: lp.p, i: clamp(lp.p / Math.max(2, lp.v), 0, iSc) }));
-  return { pts, gmpp: { v: vMp, i: iMp, p: pAct }, lmppMarkers, vOc, iSc };
+  const lmppMarkers = lmpps.map(lp => ({ v: lp.v, p: lp.p, i: clamp(lp.p / Math.max(1.5, lp.v), 0, iSc) }));
+  return { pts, gmpp: { v: vMp, i: iMp, p: pAct }, lmppMarkers, vOc, iSc: Math.max(iSc, iMp * 1.15) };
 }
 
 function drawChart(canvasEl, pts, xKey, xMax, xUnit, gmpp, lmpps, pMax) {
@@ -349,7 +471,7 @@ function drawChart(canvasEl, pts, xKey, xMax, xUnit, gmpp, lmpps, pMax) {
   const g = canvasEl.getContext('2d');
   g.clearRect(0, 0, W, H);
 
-  const pad = { l: 34 * dpr, r: 10 * dpr, t: 12 * dpr, b: 20 * dpr };
+  const pad = { l: 36 * dpr, r: 10 * dpr, t: 12 * dpr, b: 20 * dpr };
   const cw = W - pad.l - pad.r, ch = H - pad.t - pad.b;
   const sx = x => pad.l + (clamp(x, 0, xMax) / xMax) * cw;
   const sy = y => pad.t + ch - (clamp(y, 0, pMax) / pMax) * ch;
@@ -415,11 +537,13 @@ function renderScenarioButtons() {
 
 export function refreshLuminous() {
   const tel = computeLuminousTelemetry();
-  const { baseScen, scen, isMvp, pAct, pExp, residual, vMp, iMp, lossPct, irrList, recoveredW } = tel;
+  const { baseScen, scen, isPhotoScale, isMvp, geom, nSeries, nParallel, pNomRef, pAct, pExp, residual, vMp, iMp, lossPct, irrList, recoveredW } = tel;
 
-  $('lc-array-spec').textContent = isMvp ? '3S2P · 20.0 W/mod · 120 W nom' : '5S4P · 20.25 W/mod · 405 W nom';
-  $('lc-vmp-sub').textContent = isMvp ? '3S string operating V' : '5S string operating V';
-  $('lc-imp-sub').textContent = isMvp ? '2P combined current' : '4P combined current';
+  $('lc-array-spec').textContent = isPhotoScale && geom.count > 0
+    ? `${nSeries}S${nParallel}P · ${Math.round(pNomRef)} Wp (${geom.count} mod)`
+    : (isMvp ? '3S2P · 20.0 W/mod · 120 W nom' : '5S4P · 20.25 W/mod · 405 W nom');
+  $('lc-vmp-sub').textContent = `${nSeries}S string operating V`;
+  $('lc-imp-sub').textContent = `${nParallel}P combined current`;
   $('lc-scen-status').textContent = `${scen.title} · ${state.tempC}°C · ${state.sunEl}° sun`;
 
   $('lc-pact').textContent = `${pAct.toFixed(2)} W`;
@@ -437,8 +561,8 @@ export function refreshLuminous() {
   $('lc-elm-mit').textContent = state.mitigated && baseScen.removable ? `${baseScen.mitigation} → Completed` : scen.mitigation;
   $('lc-edge-detail').textContent = isMvp
     ? `Scanning 6 modules (3S2P) · ADS1115 860 SPS · ${scen.id === 'clouds' ? 'DWT transient filter holding' : 'RPi 5 ELM active'}`
-    : `Scanning 20 modules (5S4P) · 860 SPS PGA ±4.096 V · ${scen.id === 'clouds' ? 'DWT low-freq drift' : 'ELM nominal'}`;
-  $('lc-irr-legend').textContent = isMvp ? 'G1–G6 live telemetry' : 'G1–G20 live telemetry';
+    : `Scanning ${irrList.length} channels (${nSeries}S${nParallel}P) · 860 SPS PGA ±4.096 V · ${scen.id === 'clouds' ? 'DWT low-freq drift' : 'ELM nominal'}`;
+  $('lc-irr-legend').textContent = `G1–G${irrList.length} live telemetry`;
 
   const mBtn = $('lc-btn-mitigate');
   if (state.mitigated && baseScen.removable) {
@@ -460,21 +584,26 @@ export function refreshLuminous() {
     const cell = document.createElement('div');
     cell.className = 'lc-irr-cell ' + (val >= 850 ? 'hi' : (val >= 450 ? 'mid' : 'low'));
     cell.innerHTML = `<span class="lc-irr-id">G${idx + 1}</span><span class="lc-irr-v">${val}</span>`;
-    cell.onclick = () => { state.selectedModIdx = state.selectedModIdx === idx ? -1 : idx; onVisualHook({ ...tel, irrList, activeFault: state.mitigated && baseScen.removable ? 'none' : scen.faultType }); };
+    cell.onclick = () => {
+      state.selectedModIdx = state.selectedModIdx === idx ? -1 : idx;
+      const panels = state.scene?.panels || [];
+      if (panels.length) hooks.onSelectPanels([panels[idx % panels.length].id]);
+      hooks.onVisual({ ...tel, irrList, activeFault: state.mitigated && baseScen.removable ? 'none' : scen.faultType });
+    };
     grid.appendChild(cell);
   });
 
   const { pts, gmpp, lmppMarkers, vOc, iSc } = buildCurveSamples(tel);
-  const pMax = Math.max(430 * tel.pScale, pExp * 1.12);
+  const pMax = Math.max(pNomRef * 1.15, pExp * 1.12);
   lastCurveData = { pts, vOc, iSc };
   drawChart($('lc-cv-pv'), pts, 'v', vOc * 1.04, 'V', gmpp, lmppMarkers, pMax);
   drawChart($('lc-cv-pi'), pts, 'i', iSc * 1.06, 'A', gmpp, lmppMarkers, pMax);
 
-  onVisualHook({ ...tel, irrList, activeFault: state.mitigated && baseScen.removable ? 'none' : scen.faultType, mitigated: state.mitigated });
+  hooks.onVisual({ ...tel, irrList, activeFault: state.mitigated && baseScen.removable ? 'none' : scen.faultType, mitigated: state.mitigated });
 }
 
-export function initLuminousPanel(hooks = {}) {
-  onVisualHook = hooks.onVisual || (() => {});
+export function initLuminousPanel(userHooks = {}) {
+  hooks = { ...hooks, ...userHooks };
   renderScenarioButtons();
 
   $('btn-lc-toggle').onclick = () => {
@@ -487,15 +616,15 @@ export function initLuminousPanel(hooks = {}) {
     $('btn-lc-toggle').classList.remove('on');
     setTimeout(() => window.dispatchEvent(new Event('resize')), 20);
   };
-  $('lc-scale-20').onclick = () => {
-    state.scale = 20; $('lc-scale-20').classList.add('on'); $('lc-scale-6').classList.remove('on'); refreshLuminous();
-  };
-  $('lc-scale-6').onclick = () => {
-    state.scale = 6; $('lc-scale-6').classList.add('on'); $('lc-scale-20').classList.remove('on'); refreshLuminous();
-  };
+
+  $('lc-scale-photo').onclick = () => setScaleMode('photo');
+  $('lc-scale-20').onclick = () => setScaleMode(20);
+  $('lc-scale-6').onclick = () => setScaleMode(6);
+
   $('lc-sun-el').addEventListener('input', e => {
     state.sunEl = +e.target.value;
     $('lc-val-sun').textContent = `${state.sunEl}°`;
+    hooks.onSunChange(state.sunEl);
     refreshLuminous();
   });
   $('lc-temp').addEventListener('input', e => {
@@ -503,6 +632,23 @@ export function initLuminousPanel(hooks = {}) {
     $('lc-val-temp').textContent = `${state.tempC}°C`;
     refreshLuminous();
   });
+
+  $('lc-btn-sel-all').onclick = () => {
+    const ids = (state.scene?.panels || []).map(p => p.id);
+    if (ids.length) hooks.onSelectPanels(ids);
+  };
+  $('lc-p-tilt').addEventListener('input', e => {
+    $('lc-p-tilt-val').textContent = `${e.target.value}°`;
+    hooks.onEditPanel({ tilt: +e.target.value });
+  });
+  $('lc-p-az').addEventListener('input', e => {
+    $('lc-p-az-val').textContent = `${e.target.value}°`;
+    hooks.onEditPanel({ azimuth: +e.target.value });
+  });
+  $('lc-p-watt').addEventListener('change', e => {
+    hooks.onEditPanel({ wattage: +e.target.value });
+  });
+
   $('lc-btn-mitigate').onclick = () => {
     const baseScen = (state.scenarioId === 'uploaded' && state.uploadedScenario)
       ? state.uploadedScenario
@@ -521,7 +667,7 @@ export function initLuminousPanel(hooks = {}) {
     el.addEventListener('mousemove', e => {
       if (!lastCurveData) return;
       const r = el.getBoundingClientRect();
-      const frac = clamp((e.clientX - r.left - 34) / Math.max(1, r.width - 44), 0, 1);
+      const frac = clamp((e.clientX - r.left - 36) / Math.max(1, r.width - 46), 0, 1);
       const target = frac * ((key === 'v' ? lastCurveData.vOc : lastCurveData.iSc) * maxScale);
       let best = lastCurveData.pts[0], bestD = Infinity;
       for (const pt of lastCurveData.pts) { const d = Math.abs(pt[key] - target); if (d < bestD) { bestD = d; best = pt; } }
