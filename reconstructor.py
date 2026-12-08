@@ -195,12 +195,22 @@ def _is_indoor_room_photo(seg: np.ndarray) -> bool:
     )
 
 
+def _is_ground_field_photo(seg: np.ndarray) -> bool:
+    """Detect outdoor open ground, garden, yard, or field scenes without a dominant close house."""
+    sky_frac = float(np.isin(seg, list(SKY_IDS)).mean())
+    nat_ground = float(np.isin(seg, list(OUTDOOR_NATURAL_GROUND_IDS)).mean())
+    bldg_frac = float(np.isin(seg, list(BUILDING_IDS)).mean())
+    return nat_ground > 0.26 and bldg_frac < 0.14 and sky_frac >= 0.03
+
+
 def _classify_view(view_hint: str, arr: np.ndarray, disp: np.ndarray, seg: np.ndarray) -> str:
-    """Resolve photo camera angle ('indoor_room', 'top', 'rooftop', or 'front')."""
+    """Resolve photo camera angle ('indoor_room', 'ground_field', 'top', 'rooftop', or 'front')."""
     if view_hint and view_hint != "auto":
         return view_hint
     if _is_indoor_room_photo(seg):
         return "indoor_room"
+    if _is_ground_field_photo(seg):
+        return "ground_field"
     sky_frac = float(np.isin(seg, list(SKY_IDS)).mean())
     ground_frac = float(np.isin(seg, list(GROUND_IDS)).mean())
     bldg_frac = float(np.isin(seg, list(BUILDING_IDS)).mean())
@@ -831,24 +841,26 @@ def build_depth_mesh(
     roof_w: float,
     roof_d: float,
     bldg_h: float,
-    grid_w: int = 128,
+    grid_w: int = 180,
 ) -> dict[str, Any]:
     iw, ih = img.size
-    grid_h = max(32, int(round(grid_w * ih / iw)))
+    grid_h = max(48, int(round(grid_w * ih / iw)))
 
     d_grid = np.asarray(Image.fromarray(disp).resize((grid_w, grid_h), Image.Resampling.BILINEAR), dtype=np.float32)
     sky_grid = np.asarray(Image.fromarray(np.isin(seg, list(SKY_IDS)).astype(np.uint8) * 255).resize((grid_w, grid_h), Image.Resampling.NEAREST)) > 127
-    d_smooth = ndimage.gaussian_filter(d_grid, sigma=0.6)
+    if view == "indoor_room":
+        sky_grid[:] = False
+    d_smooth = ndimage.gaussian_filter(d_grid, sigma=0.85)
 
-    z_cam = 5.0 + (1.0 - d_smooth) * 18.0
-    focal = 1.05
+    z_cam = 5.0 + (1.0 - d_smooth) * 16.0
+    focal = 1.08
     u = np.linspace(0.0, 1.0, grid_w, dtype=np.float32)
     v = np.linspace(0.0, 1.0, grid_h, dtype=np.float32)
     uu, vv = np.meshgrid(u, v)
 
     X = (uu - 0.5) * (z_cam / focal)
     Y = (0.5 - vv) * (ih / iw) * (z_cam / focal)
-    Z = -z_cam + 12.0
+    Z = -z_cam + 11.5
 
     valid = ~sky_grid
     if valid.any():
@@ -858,7 +870,6 @@ def build_depth_mesh(
     positions = np.stack([X, Y, Z], axis=-1).reshape(-1, 3).astype(np.float32)
     uvs = np.stack([uu, 1.0 - vv], axis=-1).reshape(-1, 2).astype(np.float32)
 
-    jump_thr = 0.088 if view in ("indoor_room", "front", "angle") else 0.055
     idx_list: list[int] = []
     for r in range(grid_h - 1):
         for c in range(grid_w - 1):
@@ -866,12 +877,10 @@ def build_depth_mesh(
             b = a + 1
             d = (r + 1) * grid_w + c
             e = d + 1
-            if not (sky_grid[r, c] or sky_grid[r, c + 1] or sky_grid[r + 1, c]):
-                if max(abs(d_smooth[r, c] - d_smooth[r, c + 1]), abs(d_smooth[r, c] - d_smooth[r + 1, c]), abs(d_smooth[r, c + 1] - d_smooth[r + 1, c])) < jump_thr:
-                    idx_list.extend([a, d, b])
-            if not (sky_grid[r, c + 1] or sky_grid[r + 1, c] or sky_grid[r + 1, c + 1]):
-                if max(abs(d_smooth[r, c + 1] - d_smooth[r + 1, c]), abs(d_smooth[r + 1, c] - d_smooth[r + 1, c + 1]), abs(d_smooth[r, c + 1] - d_smooth[r + 1, c + 1])) < jump_thr:
-                    idx_list.extend([b, d, e])
+            if not (sky_grid[r, c] and sky_grid[r, c + 1] and sky_grid[r + 1, c]):
+                idx_list.extend([a, d, b])
+            if not (sky_grid[r, c + 1] and sky_grid[r + 1, c] and sky_grid[r + 1, c + 1]):
+                idx_list.extend([b, d, e])
     indices = np.array(idx_list, dtype=np.uint32)
 
     normals = np.zeros_like(positions, dtype=np.float32)
@@ -936,6 +945,36 @@ def reconstruct_house_scene(
             "notes": f"Reconstructed 3D indoor environment ({elapsed}s): {scene_data['roof']['width']}×{scene_data['roof']['depth']} m, {len(scene_data['openings'])} openings, {len(scene_data['props'])} props, {len(scene_data['panels'])} panels.",
         }
         return scene_data
+
+    ground_view = by_view.get("ground_field")
+    if ground_view and roof_hint == "auto":
+        gw = round(float(known_width), 2) if known_width > 2.0 else 14.0
+        gd = 12.0
+        gmask = np.isin(ground_view["seg"], list(GROUND_IDS))
+        gcol = _rgb_hex(ground_view["arr"][gmask], "#6a8458")
+        trees = _extract_horizon_trees(ground_view["seg"], gw, gd, 0.0)
+        pmask = _detect_panel_mask(ground_view["arr"])
+        panels: list[dict[str, Any]] = []
+        if pmask.mean() > 0.02:
+            panels.append({"id": "p1", "x": 0.0, "z": 0.0, "width": 1.6, "length": 1.1, "tilt": 25, "azimuth": 180, "wattage": 450})
+        depth_meshes = [build_depth_mesh(ground_view["img"], ground_view["disp"], ground_view["seg"], "ground_field", gw, gd, 0.0)] if include_depth_mesh else []
+        elapsed = round(time.time() - t_start, 2)
+        return {
+            "name": "Reconstructed Outdoor Site",
+            "environmentType": "ground_field",
+            "roof": {"type": "flat", "width": gw, "depth": gd, "buildingHeight": 0.1, "groundColor": gcol, "wallColor": "#d8d1c4", "roofColor": gcol, "parapetHeight": 0.0},
+            "trees": trees,
+            "neighbors": [],
+            "obstacles": [],
+            "hardware": [],
+            "props": [],
+            "cables": [],
+            "openings": [],
+            "panels": panels,
+            "textures": {"front": _img_to_b64(ground_view["img"], quality=86)},
+            "depthMeshes": depth_meshes,
+            "meta": {"elapsedSec": elapsed, "views": [a["view"] for a in analyzed], "models": [DEPTH_MODEL_ID, SEG_MODEL_ID], "notes": f"Reconstructed 3D outdoor site ({elapsed}s) with {len(trees)} trees."},
+        }
 
     rooftop_view = by_view.get("rooftop") or by_view.get("back")
     top_view = by_view.get("top")

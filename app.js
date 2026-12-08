@@ -571,7 +571,7 @@ async function setLayerMode(m) {
 
   const isIndoor = S.environmentType === 'indoor_room';
   archGroup.visible = !isDepth;
-  panelGroup.visible = true;
+  panelGroup.visible = !isDepth;
   surrGroup.visible = !isDepth && !isSight && !isIndoor;
   depthGroup.visible = isDepth;
   particleGroup.visible = particlesEnabled && !isSight;
@@ -581,8 +581,8 @@ async function setLayerMode(m) {
   renderer.setClearColor(0x000000, isSight ? 0 : 1);
   scene3.background = null;
   if (isDepth) {
-    orbit.target.set(0, 1.3, -2.0);
-    camera.position.set(0, 2.0, 11.5);
+    orbit.target.set(0, 1.4, -2.5);
+    camera.position.set(3.4, 2.2, 11.2);
     camera.lookAt(orbit.target);
     orbit.update();
   }
@@ -696,9 +696,22 @@ function rebuildDepthMeshes() {
     geo.setAttribute('normal', new THREE.BufferAttribute(b64ToTyped(dm.normals, Float32Array), 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(b64ToTyped(dm.uvs, Float32Array), 2));
     geo.setIndex(new THREE.BufferAttribute(b64ToTyped(dm.indices, Uint32Array), 1));
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: dataUrlTexture(dm.texture), roughness: 0.88, side: THREE.DoubleSide }));
+    geo.computeBoundingBox();
+    const bb = geo.boundingBox;
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: dataUrlTexture(dm.texture), roughness: 0.85, side: THREE.DoubleSide }));
     mesh.castShadow = mesh.receiveShadow = true;
     depthGroup.add(mesh);
+    if (bb) {
+      const sz = new THREE.Vector3(), ctr = new THREE.Vector3();
+      bb.getSize(sz); bb.getCenter(ctr);
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.max(2, sz.x * 1.02), 0.16, Math.max(2, sz.z * 1.02)),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.9 })
+      );
+      plinth.position.set(ctr.x, bb.min.y - 0.09, ctr.z);
+      plinth.receiveShadow = true;
+      depthGroup.add(plinth);
+    }
   });
   setLayerMode(layerMode);
 }
@@ -2019,9 +2032,17 @@ async function reconstructLocalAI() {
     envAssets = { textures: data.textures || {}, depthMeshes: data.depthMeshes || [] };
     S = normalizeScene(data, S);
     sel.clear(); selObject = null; panelHealthMap.clear();
-    rebuild(); rebuildDepthMeshes(); frameCamera('iso');
+    rebuild(); rebuildDepthMeshes();
+    const genericPhoto = envAssets.depthMeshes.length > 0 && S.props.length < 2 && S.panels.length === 0 && S.environmentType !== 'rooftop';
+    if (genericPhoto) {
+      setLayerMode('depth');
+    } else {
+      setLayerMode('arch');
+      frameCamera('iso');
+    }
     const envLabel = { indoor_room: '3D room/hall', rooftop: '3D rooftop', exterior_house: '3D house & yard', ground_field: '3D ground site' }[S.environmentType] || '3D scene';
-    setStatus(`Built ${envLabel} (${S.props.length} objects, ${S.panels.length} panels, ${S.trees.length} trees).`, 'ok');
+    const via = data.meta?.provider === 'gemini' ? 'Gemini Vision' : 'Local 3D AI';
+    setStatus(`Built ${envLabel} via ${via} (${S.props.length} objects, ${S.panels.length} panels, ${S.openings.length} openings). Use "🧊 3D Photo Model" for the sculpted photo relief.`, 'ok');
     if (S.environmentType !== 'indoor_room' || S.panels.length > 0) goStep(2);
   } catch (e) { setStatus(String(e.message || e), 'err'); }
   $('btn-recon').disabled = false;

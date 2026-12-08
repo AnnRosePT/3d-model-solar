@@ -6,7 +6,7 @@
 <title>SolarTwin — Interactive Rooftop Solar Digital Twin</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 <script type="importmap">
 { "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }
 </script>
@@ -251,8 +251,9 @@
       <button data-cam="sun" title="See the scene exactly from the sun's angle">☀️ Sun's Eye View</button>
       <button data-cam="reset" title="Recover camera immediately">↺ Reset View</button>
       <span class="sep"></span>
+      <button data-layer="arch" id="btn-arch-view" class="on" title="Interactive 3D architectural & solar twin">🏛️ 3D Scene Twin</button>
+      <button data-layer="depth" id="btn-depth-view" class="hidden" title="Switch to sculpted 3D relief model of your exact photo">🧊 3D Photo Model</button>
       <button data-layer="sightline" title="Align 3D model over your photo or camera">📸 Street Sightline Preview</button>
-      <button data-layer="depth" id="btn-depth-view" class="hidden" title="Switch to extruded 3D relief from your photo">🧊 3D Photo Relief</button>
       <button id="btn-particles" class="on" title="Toggle sunbeam dust and solar energy particles">✨ Particles</button>
       <span id="sun-info" class="sun-chip"></span>
     </div>
@@ -271,6 +272,6 @@
     </div>
   </div>
 </main>
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=6"></script>
 </body>
 </html>

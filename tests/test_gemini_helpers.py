@@ -13,7 +13,7 @@ import gemini_reconstruct as G  # noqa: E402
 
 
 def test_extract_json_strips_markdown_fence() -> None:
-    raw = '```json\n{"name":"Demo","roof":{"type":"flat"}}\n```'
+    raw = '```json\n{"name":"Demo","roof":{"type":"flat",},}\n```'
     parsed = G._extract_json(raw)
     assert parsed["name"] == "Demo"
     assert parsed["roof"]["type"] == "flat"

@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import os
+import re
 import time
 from typing import Any
 
@@ -101,20 +102,24 @@ def _extract_json(text: str) -> dict[str, Any]:
     e = text.rfind("}")
     if s < 0 or e < 0:
         raise ValueError("Model reply did not contain JSON")
-    return json.loads(text[s : e + 1])
+    snippet = text[s : e + 1]
+    try:
+        return json.loads(snippet)
+    except json.JSONDecodeError:
+        repaired = re.sub(r",\s*([}\]])", r"\1", snippet)
+        return json.loads(repaired)
 
 
 def _post_gemini(model: str, api_key: str, payload: dict[str, Any], timeout: float = 35.0) -> tuple[dict[str, Any], str]:
     """Post a generateContent request, falling back across available Gemini models on 404/503/429/timeout."""
     fallbacks = (
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-flash-latest",
-        "gemini-flash-lite-latest",
         "gemini-3-flash-preview",
         "gemini-3.1-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
     )
-    candidates = [model] + [m for m in fallbacks if m != model]
+    retired = {"gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"}
+    candidates = ([model] if model and model not in retired else []) + [m for m in fallbacks if m != model]
     last_err = ""
     for candidate in candidates:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate}:generateContent?key={api_key}"
@@ -171,7 +176,7 @@ def _sanitize_scene(scene: dict[str, Any], known_width: float = 0.0, roof_hint: 
 def reconstruct_with_gemini(
     uploads: list[tuple[str, bytes, str]],
     api_key: str,
-    model: str = "gemini-3.5-flash-lite",
+    model: str = "gemini-3-flash-preview",
     known_width: float = 0.0,
     roof_hint: str = "auto",
 ) -> dict[str, Any]:
@@ -197,12 +202,22 @@ def reconstruct_with_gemini(
             "maxOutputTokens": 8192,
         },
     }
-    data, used_model = _post_gemini(model, api_key, payload, timeout=60.0)
-    cands = data.get("candidates") or []
-    if not cands:
-        raise RuntimeError(f"Gemini returned no candidates: {json.dumps(data)[:300]}")
-    text = "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", []) if not p.get("thought"))
-    scene = _sanitize_scene(_extract_json(text), known_width=known_width, roof_hint=roof_hint)
+    last_parse_err: Exception | None = None
+    for try_model in (model, "gemini-3.1-flash-lite", "gemini-flash-lite-latest"):
+        data, used_model = _post_gemini(try_model, api_key, payload, timeout=60.0)
+        cands = data.get("candidates") or []
+        if not cands:
+            raise RuntimeError(f"Gemini returned no candidates: {json.dumps(data)[:300]}")
+        text = "".join(p.get("text", "") for p in cands[0].get("content", {}).get("parts", []) if not p.get("thought"))
+        try:
+            scene = _sanitize_scene(_extract_json(text), known_width=known_width, roof_hint=roof_hint)
+            break
+        except (ValueError, json.JSONDecodeError) as exc:
+            last_parse_err = exc
+            if try_model == "gemini-flash-lite-latest":
+                raise
+    else:
+        raise RuntimeError(f"Gemini JSON parse failed: {last_parse_err}")
 
     elapsed = round(time.time() - t0, 2)
     scene["textures"] = {}
@@ -220,7 +235,7 @@ def edit_scene_with_gemini(
     instruction: str,
     scene_ctx: dict[str, Any],
     api_key: str,
-    model: str = "gemini-3.5-flash-lite",
+    model: str = "gemini-3-flash-preview",
 ) -> dict[str, Any]:
     """Use Gemini to apply a natural-language edit to panels, props, trees, obstacles, or enclosure."""
     prompt = (
