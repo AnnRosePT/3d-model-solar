@@ -14,7 +14,7 @@ import uvicorn
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from gemini_reconstruct import _encode_image_part, edit_scene_with_gemini, reconstruct_with_gemini
@@ -36,7 +36,7 @@ app = FastAPI(title="SolarTwin 3D Reconstruction Server", lifespan=_lifespan)
 async def add_no_cache_headers(request: Request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path == "/" or path.endswith((".html", ".js", ".css")):
+    if path in ("/", "/digital-twin", "/digital-twin/") or path.endswith((".html", ".js", ".css")):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
     return response
@@ -164,6 +164,13 @@ async def prompt_endpoint(body: dict = Body(...)) -> JSONResponse:
         return JSONResponse(out)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Gemini prompt edit failed: {exc}") from exc
+
+
+@app.get("/digital-twin")
+@app.get("/digital-twin/")
+def digital_twin_page() -> FileResponse:
+    """Serve the Luminous Core Physics-Informed Digital Twin dashboard."""
+    return FileResponse(BASE_DIR / "digital-twin.html")
 
 
 app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")

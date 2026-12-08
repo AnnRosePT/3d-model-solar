@@ -73,3 +73,11 @@ def test_prompt_missing_key_returns_400(monkeypatch) -> None:
     res = client.post("/api/prompt", json={"instruction": "add 2 panels", "scene": {}, "gemini_key": ""})
     assert res.status_code == 400
     assert "API key" in res.json()["detail"]
+
+
+def test_digital_twin_route_serves_luminous_core() -> None:
+    client = TestClient(server.app)
+    res = client.get("/digital-twin")
+    assert res.status_code == 200
+    assert "Luminous Core" in res.text
+    assert "no-store" in res.headers.get("cache-control", "")
