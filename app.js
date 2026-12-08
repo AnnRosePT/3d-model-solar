@@ -54,6 +54,33 @@ function clearSky(alt, clearness) {
 
 /* -------------------------------------------------------------- state & presets */
 function makePreset(kind = 'terrace') {
+  if (kind === 'indoor') {
+    return {
+      name: 'Sunlit Indoor Hall',
+      environmentType: 'indoor_room',
+      location: { lat: 8.5241, lon: 76.9366, tz: 5.5 },
+      roof: { type: 'flat', width: 10.5, depth: 8.5, buildingHeight: 4.0, pitch: 0, ridgeAxis: 'x', parapetHeight: 0, wallColor: '#e6dcc5', roofColor: '#c3ab8a', floorPattern: 'tile', groundColor: '#b8a080' },
+      openings: [
+        { wall: 'west', kind: 'window', u: -0.05, y: 2.0, width: 3.4, height: 2.3, mullions: true },
+        { wall: 'north', kind: 'door', u: 0.0, y: 1.15, width: 1.4, height: 2.3, mullions: false }
+      ],
+      props: [
+        { id: 'pr1', type: 'power_station', x: 2.6, y: 0, z: 2.2, width: 0.55, depth: 0.4, height: 0.45, rotationY: -20, color: '#f97316' },
+        { id: 'pr2', type: 'battery', x: 3.25, y: 0, z: 2.05, width: 0.35, depth: 0.25, height: 0.32, rotationY: 0, color: '#1e293b' },
+        { id: 'pr3', type: 'table', x: 1.8, y: 0, z: -2.8, width: 1.8, depth: 0.75, height: 0.76, rotationY: 0, color: '#d8d5ce' },
+        { id: 'pr4', type: 'water_cooler', x: 2.95, y: 0, z: -2.9, width: 0.4, depth: 0.4, height: 1.35, rotationY: 0, color: '#e2e8f0' },
+        { id: 'pr5', type: 'board', x: 2.2, y: 1.8, z: -4.15, width: 1.4, depth: 0.06, height: 0.95, rotationY: 0, color: '#b48a5a' },
+        { id: 'pr6', type: 'potted_plant', x: -2.6, y: 0, z: -2.4, width: 0.85, depth: 0.85, height: 1.75, rotationY: 0, color: '#3b6e41' },
+        { id: 'pr7', type: 'chair', x: -0.5, y: 0, z: -0.6, width: 0.52, depth: 0.52, height: 0.85, rotationY: 15, color: '#785a46' }
+      ],
+      cables: [
+        { points: [[-2.0, 0.1, 1.4], [0.4, 0.03, 1.9], [2.5, 0.16, 2.2]], color: '#b91c1c' },
+        { points: [[-2.05, 0.08, 1.48], [0.35, 0.02, 2.0], [2.55, 0.14, 2.22]], color: '#18181b' }
+      ],
+      obstacles: [], wings: [], trees: [], neighbors: [], hardware: [],
+      panels: [{ id: 'p1', x: -2.4, z: 1.4, width: 1.8, length: 1.2, tilt: 70, azimuth: 90, wattage: 400 }]
+    };
+  }
   if (kind === 'sloped') {
     const panels = [];
     for (let i = 0; i < 4; i++) {
