@@ -57,3 +57,25 @@ def test_sanitize_scene_preserves_indoor_and_cleans_cables() -> None:
     assert s["roof"]["type"] == "flat"
     assert len(s["cables"]) == 1
     assert s["cables"][0]["color"] == "#b91c1c"
+
+
+def test_sanitize_scene_ground_field_and_lists() -> None:
+    s = G._sanitize_scene(
+        {
+            "environmentType": "ground_field",
+            "roof": {"width": 16.0, "depth": 12.0},
+            "props": [{"id": "pr1", "type": "table"}],
+            "openings": "invalid",
+        }
+    )
+    assert s["environmentType"] == "ground_field"
+    assert isinstance(s["props"], list) and len(s["props"]) == 1
+    assert s["openings"] == []
+    assert s["panels"] == []
+
+
+def test_extract_json_repairs_nested_trailing_commas() -> None:
+    raw = '{"environmentType":"exterior_house","panels":[{"id":"p1",},],"cables":[],}'
+    parsed = G._extract_json(raw)
+    assert parsed["environmentType"] == "exterior_house"
+    assert parsed["panels"][0]["id"] == "p1"
