@@ -57,3 +57,19 @@ def test_reconstruct_rejects_empty_file_bytes() -> None:
         data={"views": "not-json"},
     )
     assert res.status_code == 400
+
+
+def test_no_cache_headers_on_static_assets() -> None:
+    client = TestClient(server.app)
+    for path in ("/", "/app.js", "/style.css"):
+        res = client.get(path)
+        assert res.status_code == 200
+        assert "no-store" in res.headers.get("cache-control", "")
+
+
+def test_prompt_missing_key_returns_400(monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    client = TestClient(server.app)
+    res = client.post("/api/prompt", json={"instruction": "add 2 panels", "scene": {}, "gemini_key": ""})
+    assert res.status_code == 400
+    assert "API key" in res.json()["detail"]
