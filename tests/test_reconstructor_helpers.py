@@ -93,3 +93,22 @@ def test_indoor_room_classification_and_extraction() -> None:
     assert any(o["kind"] == "door" for o in scene["openings"])
     types = {p["type"] for p in scene["props"]}
     assert {"chair", "potted_plant"}.issubset(types)
+
+
+def test_ground_field_and_depth_mesh_floor_alignment() -> None:
+    from PIL import Image
+
+    arr = np.full((80, 120, 3), 120, dtype=np.uint8)
+    disp = np.linspace(0.2, 0.85, 80, dtype=np.float32)[:, None] * np.ones((1, 120), dtype=np.float32)
+    seg = np.full((80, 120), 9, dtype=np.int32)  # grass
+    seg[:25, :] = 2  # sky
+
+    assert R._is_ground_field_photo(seg) is True
+    assert R._classify_view("auto", arr, disp, seg) == "ground_field"
+    assert R._classify_view("front", arr, disp, seg) == "front"
+
+    dm = R.build_depth_mesh(Image.fromarray(arr), disp, seg, "indoor_room", 10.0, 8.0, 4.0, grid_w=48)
+    assert dm["view"] == "indoor_room"
+    assert dm["vertexCount"] > 1000
+    assert dm["triangleCount"] > 1000
+    assert dm["texture"].startswith("data:image/jpeg;base64,")
