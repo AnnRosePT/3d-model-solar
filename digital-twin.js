@@ -102,7 +102,9 @@ const state = {
   arrX: 0,
   arrZ: 0,
   selectedModIdx: -1,
-  hasPhoto: false
+  hasPhoto: false,
+  envType: 'site',
+  depthMode: false
 };
 
 // Physics-based series-parallel PV solver with bypass diodes from per-module G_1..G_N
@@ -414,9 +416,11 @@ scene.add(sunLight, sunLight.target);
 const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(0.5, 16, 16), new THREE.MeshBasicMaterial({ color: 0xfde047 }));
 scene.add(sunDisc);
 
-// Central flat mounting pad & surrounding terrain group
+// Central flat mounting pad & reconstructed environment groups
 const envGroup = new THREE.Group();
-scene.add(envGroup);
+const depthGroup = new THREE.Group();
+depthGroup.visible = false;
+scene.add(envGroup, depthGroup);
 
 const padMesh = new THREE.Mesh(
   new THREE.CylinderGeometry(5.6, 5.9, 0.22, 48),
@@ -499,20 +503,26 @@ function buildArray() {
   const totW = cols * mw + (cols - 1) * gapX;
   const totD = rows * ml + (rows - 1) * gapZ;
 
-  // Ground mounting rack
+  // Flush under-rail mounting legs & braces (never poke through tilted panels)
   const legMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.7, roughness: 0.35 });
-  for (const lx of [-totW * 0.42, 0, totW * 0.42]) {
-    for (const lz of [-totD * 0.36, totD * 0.36]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.85, 8), legMat);
-      leg.position.set(lx, 0.42, lz);
+  const tRad = state.arrTilt * RAD;
+  const pivotY = Math.max(0.75, Math.sin(tRad) * (totD * 0.5) + 0.16);
+  const attachOffZ = totD * 0.32;
+  for (const lx of [-totW * 0.4, 0, totW * 0.4]) {
+    for (const sign of [-1, 1]) {
+      const worldZ = sign * attachOffZ * Math.cos(tRad);
+      const railY = pivotY - sign * attachOffZ * Math.sin(tRad) - 0.04;
+      const legH = Math.max(0.12, railY);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.045, legH, 8), legMat);
+      leg.position.set(lx, legH / 2, worldZ);
       leg.castShadow = true;
       arrayRoot.add(leg);
     }
   }
 
   const tiltGroup = new THREE.Group();
-  tiltGroup.position.set(0, 0.82, 0);
-  tiltGroup.rotation.x = state.arrTilt * RAD;
+  tiltGroup.position.set(0, pivotY, 0);
+  tiltGroup.rotation.x = tRad;
   arrayRoot.add(tiltGroup);
 
   const rail = new THREE.Mesh(new THREE.BoxGeometry(totW + 0.15, 0.05, totD + 0.1), legMat);
@@ -619,50 +629,190 @@ function buildArray() {
   arrayRoot.rotation.y = (180 - state.arrRot) * RAD;
 }
 
-/* ------------------------------------------- Client Luminance + Depth Relief */
-function buildPhotoEnvironment(imgEl, imgUrl) {
-  while (envGroup.children.length) disposeObj(envGroup.children.pop());
+/* ---------------------------------- Clean AI 3D Environment & Depth Relief */
+function b64ToTyped(b64, Ctor) {
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Ctor(bytes.buffer);
+}
 
-  const tex = new THREE.TextureLoader().load(imgUrl);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  skyMat.map = tex;
-  skyMat.needsUpdate = true;
+function makeTileFloorTex(baseHex = '#baa386') {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = baseHex; g.fillRect(0, 0, 256, 256);
+  g.strokeStyle = 'rgba(0,0,0,0.12)'; g.lineWidth = 2;
+  for (let p = 0; p < 256; p += 64) { g.beginPath(); g.moveTo(p, 0); g.lineTo(p, 256); g.moveTo(0, p); g.lineTo(256, p); g.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(5, 5);
+  return t;
+}
 
-  // Sample luminance grid (96x96) around a flat central mounting zone
-  const N = 96;
-  const off = document.createElement('canvas');
-  off.width = N; off.height = N;
-  const ctx = off.getContext('2d');
-  ctx.drawImage(imgEl, 0, 0, N, N);
-  const px = ctx.getImageData(0, 0, N, N).data;
-
-  const size = 28;
-  const geo = new THREE.PlaneGeometry(size, size, N - 1, N - 1);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position;
-  for (let r = 0; r < N; r++) {
-    for (let c = 0; c < N; c++) {
-      const vi = r * N + c;
-      const x = pos.getX(vi), z = pos.getZ(vi);
-      const dist = Math.hypot(x, z);
-      const pi = vi * 4;
-      const lum = (0.299 * px[pi] + 0.587 * px[pi + 1] + 0.114 * px[pi + 2]) / 255;
-      // Keep central mounting pad flat (dist < 5.6 m), sculpt surrounding structures/walls/trees smoothly outside
-      const edgeBlend = clamp((dist - 5.6) / 3.8, 0, 1);
-      const backBias = clamp((-z + 10) / 22, 0.3, 1.0);
-      const h = edgeBlend * ((1.0 - lum) * 3.8 + 0.45) * backBias;
-      pos.setY(vi, h - 0.12);
+function buildCutoutWall(axis, span, H, wallMat, openings) {
+  const g = new THREE.Group();
+  const list = (openings || []).filter(o => o.wall === axis);
+  const shape = new THREE.Shape();
+  shape.moveTo(-span / 2, 0); shape.lineTo(span / 2, 0); shape.lineTo(span / 2, H); shape.lineTo(-span / 2, H); shape.closePath();
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.28, roughness: 0.15 });
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.65 });
+  list.forEach(op => {
+    const u = Math.abs(op.u || 0) <= 0.5 ? (op.u || 0) * span : clamp(op.u || 0, -span * 0.42, span * 0.42);
+    const w = clamp(op.width || 1.2, 0.5, span * 0.85), h = clamp(op.height || 1.8, 0.6, H - 0.2);
+    const cy = op.kind === 'door' ? h / 2 : clamp(op.y ?? H * 0.5, h / 2 + 0.15, H - h / 2 - 0.15);
+    const x0 = clamp(u - w / 2, -span / 2 + 0.15, span / 2 - 0.15 - w), x1 = x0 + w;
+    const y0 = Math.max(0.02, cy - h / 2), y1 = Math.min(H - 0.12, cy + h / 2);
+    const hole = new THREE.Path();
+    hole.moveTo(x0, y0); hole.lineTo(x1, y0); hole.lineTo(x1, y1); hole.lineTo(x0, y1); hole.closePath();
+    shape.holes.push(hole);
+    if (op.kind === 'window') {
+      const gl = new THREE.Mesh(new THREE.PlaneGeometry(w, y1 - y0), glassMat);
+      gl.position.set((x0 + x1) / 2, (y0 + y1) / 2, 0.02); g.add(gl);
+      if (op.mullions !== false) {
+        for (const f of [-0.25, 0.25]) {
+          const mul = new THREE.Mesh(new THREE.BoxGeometry(0.05, y1 - y0, 0.14), frameMat);
+          mul.position.set((x0 + x1) / 2 + f * w, (y0 + y1) / 2, 0.02); mul.castShadow = true; g.add(mul);
+        }
+      }
     }
-  }
-  geo.computeVertexNormals();
-  const terrain = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({ map: tex, roughness: 0.88, metalness: 0.05 })
-  );
-  terrain.castShadow = true;
-  terrain.receiveShadow = true;
-  envGroup.add(terrain);
+  });
+  const wall = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.16, bevelEnabled: false }), wallMat);
+  wall.position.z = -0.08; wall.castShadow = wall.receiveShadow = true; g.add(wall);
+  if (axis === 'west') g.rotation.y = Math.PI / 2;
+  else if (axis === 'east') g.rotation.y = -Math.PI / 2;
+  return g;
+}
 
+function addRoomProp(pr) {
+  const pg = new THREE.Group();
+  const w = pr.width || 0.6, d = pr.depth || 0.6, h = pr.height || 0.75;
+  const mat = new THREE.MeshStandardMaterial({ color: pr.color || '#94a3b8', roughness: 0.72 });
+  if (pr.type === 'power_station') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.85, d), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 }));
+    body.position.y = h * 0.43; body.castShadow = true;
+    const face = new THREE.Mesh(new THREE.BoxGeometry(w * 0.78, h * 0.55, 0.03), new THREE.MeshStandardMaterial({ color: pr.color || '#f97316', roughness: 0.45 }));
+    face.position.set(0, h * 0.45, d / 2 + 0.01);
+    pg.add(body, face);
+  } else if (pr.type === 'potted_plant') {
+    const pot = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.26, w * 0.2, h * 0.34, 12), new THREE.MeshStandardMaterial({ color: 0x7c5840, roughness: 0.85 }));
+    pot.position.y = h * 0.17; pot.castShadow = true;
+    const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(w * 0.42, 1), new THREE.MeshStandardMaterial({ color: 0x2f6d34, roughness: 0.85 }));
+    leaves.position.y = h * 0.65; leaves.castShadow = true;
+    pg.add(pot, leaves);
+  } else if (pr.type === 'chair') {
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, d), mat); seat.position.y = h * 0.52; seat.castShadow = true;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.46, 0.05), mat); back.position.set(0, h * 0.76, -d * 0.44); back.castShadow = true;
+    pg.add(seat, back);
+  } else if (pr.type === 'lamp') {
+    const shade = new THREE.Mesh(new THREE.ConeGeometry(w * 0.55, h, 16), new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xffe4b5, emissiveIntensity: 0.4 }));
+    pg.add(shade);
+  } else {
+    const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    box.position.y = h / 2; box.castShadow = box.receiveShadow = true; pg.add(box);
+  }
+  pg.position.set(pr.x || 0, pr.y || 0, pr.z || 0);
+  pg.rotation.y = (pr.rotationY || 0) * RAD;
+  envGroup.add(pg);
+}
+
+function renderReconstructedEnv(d) {
+  while (envGroup.children.length) disposeObj(envGroup.children.pop());
+  while (depthGroup.children.length) disposeObj(depthGroup.children.pop());
+
+  const envType = d.environmentType || 'rooftop';
+  state.envType = envType;
+  const r = d.roof || {};
+  const W = clamp(r.width || 10.5, 4, 30), D = clamp(r.depth || 8.5, 4, 30), H = clamp(r.buildingHeight || 4.0, 2.5, 16);
+
+  if (envType === 'indoor_room') {
+    padMesh.visible = false;
+    gridHelper.visible = false;
+    const floorMat = new THREE.MeshStandardMaterial({ map: makeTileFloorTex(r.roofColor || '#c5b092'), roughness: 0.85 });
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(W, 0.16, D), floorMat);
+    floor.position.y = -0.08; floor.receiveShadow = true; envGroup.add(floor);
+
+    const wallMat = new THREE.MeshStandardMaterial({ color: r.wallColor || '#e8dec8', roughness: 0.9, side: THREE.DoubleSide });
+    const nw = buildCutoutWall('north', W, H, wallMat, d.openings); nw.position.set(0, 0, -D / 2); envGroup.add(nw);
+    const ww = buildCutoutWall('west', D, H, wallMat, d.openings); ww.position.set(-W / 2, 0, 0); envGroup.add(ww);
+    const ew = buildCutoutWall('east', D, H, wallMat, d.openings); ew.position.set(W / 2, 0, 0); envGroup.add(ew);
+
+    if (d.textures?.front) {
+      const mTex = new THREE.TextureLoader().load(d.textures.front);
+      mTex.colorSpace = THREE.SRGBColorSpace;
+      const mural = new THREE.Mesh(new THREE.PlaneGeometry(W * 0.92, H * 0.9), new THREE.MeshStandardMaterial({ map: mTex, roughness: 0.8, transparent: true, opacity: 0.88 }));
+      mural.position.set(0, H * 0.48, -D / 2 + 0.11);
+      envGroup.add(mural);
+    }
+    (d.props || []).forEach(addRoomProp);
+    (d.cables || []).forEach(cb => {
+      if ((cb.points || []).length < 2) return;
+      const curve = new THREE.CatmullRomCurve3(cb.points.map(pt => new THREE.Vector3(pt[0], pt[1], pt[2])));
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 20, 0.02, 6, false), new THREE.MeshStandardMaterial({ color: cb.color || '#18181b' }));
+      envGroup.add(tube);
+    });
+    camera.position.set(1.8, 2.3, 9.4);
+    orbit.target.set(0, 1.3, -0.8);
+    orbit.update();
+  } else {
+    padMesh.visible = true;
+    gridHelper.visible = true;
+    const gnd = new THREE.Mesh(new THREE.CircleGeometry(36, 48), new THREE.MeshStandardMaterial({ color: r.groundColor || '#1e293b', roughness: 0.95 }));
+    gnd.rotation.x = -Math.PI / 2;
+    gnd.position.y = envType === 'ground_field' ? -0.24 : -H - 0.05;
+    gnd.receiveShadow = true;
+    envGroup.add(gnd);
+    if (envType === 'rooftop' || envType === 'exterior_house') {
+      const bldg = new THREE.Mesh(
+        new THREE.BoxGeometry(W, H, D),
+        new THREE.MeshStandardMaterial({ color: r.wallColor || '#dcd4c4', roughness: 0.9 })
+      );
+      bldg.position.y = -H / 2 - 0.22; bldg.castShadow = bldg.receiveShadow = true;
+      envGroup.add(bldg);
+    }
+    (d.trees || []).forEach(tr => {
+      const tg = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, (tr.height || 7) * 0.45, 8), new THREE.MeshStandardMaterial({ color: 0x5c4033 }));
+      trunk.position.y = ((tr.height || 7) * 0.45) / 2;
+      const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(tr.radius || 2.1, 1), new THREE.MeshStandardMaterial({ color: 0x2f6d34, roughness: 0.88 }));
+      crown.position.y = (tr.height || 7) * 0.65;
+      trunk.castShadow = crown.castShadow = true;
+      tg.add(trunk, crown);
+      tg.position.set(tr.x || 0, envType === 'ground_field' ? -0.22 : -H, tr.z || 0);
+      envGroup.add(tg);
+    });
+  }
+
+  // Build watertight AI Depth Mesh diorama for optional 3D Photo Model toggle
+  const dmList = d.depthMeshes || [];
+  $('btn-dt-depth').classList.toggle('hidden', dmList.length === 0);
+  if (dmList.length) {
+    const dm = dmList[0];
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(b64ToTyped(dm.positions, Float32Array), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(b64ToTyped(dm.normals, Float32Array), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(b64ToTyped(dm.uvs, Float32Array), 2));
+    geo.setIndex(new THREE.BufferAttribute(b64ToTyped(dm.indices, Uint32Array), 1));
+    const dTex = new THREE.TextureLoader().load(dm.texture); dTex.colorSpace = THREE.SRGBColorSpace;
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: dTex, roughness: 0.85, side: THREE.DoubleSide }));
+    mesh.castShadow = mesh.receiveShadow = true;
+    depthGroup.add(mesh);
+  }
+}
+
+function setDepthToggle(on) {
+  state.depthMode = on && depthGroup.children.length > 0;
+  $('btn-dt-depth').classList.toggle('on', state.depthMode);
+  depthGroup.visible = state.depthMode;
+  envGroup.visible = !state.depthMode;
+  arrayRoot.visible = !state.depthMode;
+  padMesh.visible = !state.depthMode && state.envType !== 'indoor_room';
+  gridHelper.visible = !state.depthMode && state.envType !== 'indoor_room';
+  if (state.depthMode) {
+    camera.position.set(3.4, 2.2, 11.2);
+    orbit.target.set(0, 1.4, -2.5);
+    orbit.update();
+  }
+}
+
+function buildPhotoEnvironment(imgEl) {
   $('dt-photo-badge').classList.remove('hidden');
   state.hasPhoto = true;
 
@@ -685,12 +835,12 @@ function buildPhotoEnvironment(imgEl, imgUrl) {
     state.mitigated = false;
     state.mitigatingAnim = false;
     $('dt-recovery-badge').classList.add('hidden');
-    $('dt-photo-badge').textContent = `Uploaded PV Telemetry Active · ${(analysis.pvFrac * 100).toFixed(1)}% PV area`;
+    $('dt-photo-badge').textContent = `Reconstructing 3D Scene · ${(analysis.pvFrac * 100).toFixed(1)}% PV area…`;
     renderScenarioButtons();
     refreshAll();
   } else {
     state.uploadedScenario = null;
-    $('dt-photo-badge').textContent = '3D Site Environment Active (No PV panel detected in photo)';
+    $('dt-photo-badge').textContent = 'Reconstructing 3D Scene (No PV panel in photo)…';
     renderScenarioButtons();
   }
 }
@@ -699,10 +849,9 @@ async function handleSitePhoto(file) {
   if (!file) return;
   const url = URL.createObjectURL(file);
   const img = new Image();
-  img.onload = () => { buildPhotoEnvironment(img, url); };
+  img.onload = () => { buildPhotoEnvironment(img); };
   img.src = url;
 
-  // Also send to /api/reconstruct to extract detected panel tilt & orientation
   try {
     const fd = new FormData();
     fd.append('photos', file);
@@ -724,10 +873,18 @@ async function handleSitePhoto(file) {
         $('sl-arr-rot').value = String(state.arrRot);
         $('val-arr-rot').textContent = `${state.arrRot}°`;
       }
+      renderReconstructedEnv(d);
+      setDepthToggle(false);
       buildArray();
       refreshAll();
+      const label = { indoor_room: '3D Room/Hall', rooftop: '3D Rooftop', exterior_house: '3D House', ground_field: '3D Site' }[d.environmentType] || '3D Scene';
+      $('dt-photo-badge').textContent = state.uploadedScenario
+        ? `${label} + Live PV Telemetry (${(state.uploadedScenario.sub)})`
+        : `${label} Reconstructed (No PV panel detected)`;
     }
-  } catch { /* offline client-side pixel telemetry already active */ }
+  } catch {
+    $('dt-photo-badge').textContent = 'Live PV Telemetry Active (Offline Mode)';
+  }
 }
 
 /* ------------------------------------------- Interactive P-V & P-I Charts */
@@ -917,8 +1074,8 @@ function update3DSceneVisuals(tel) {
   const activeFault = state.mitigated && tel.baseScen.removable ? 'none' : scen.faultType;
   const soil = faultGroup.getObjectByName('soilingGroup');
   if (soil) soil.visible = activeFault === 'soiling';
-  if (vegGroup) vegGroup.visible = activeFault === 'vegetation';
-  if (cloudGroup) cloudGroup.visible = activeFault === 'clouds' || activeFault === 'distributed';
+  if (vegGroup) vegGroup.visible = activeFault === 'vegetation' && state.envType !== 'indoor_room';
+  if (cloudGroup) cloudGroup.visible = (activeFault === 'clouds' || activeFault === 'distributed') && state.envType !== 'indoor_room';
 
   const cutter = faultGroup.getObjectByName('edgeCutter');
   if (wiperArm) wiperArm.visible = state.mitigatingAnim && tel.baseScen.faultType === 'soiling';
@@ -1046,10 +1203,19 @@ $('btn-mode-rot').onclick = () => {
   $('btn-mode-move').classList.remove('on');
 };
 $('btn-cam-reset').onclick = () => {
-  camera.position.set(6.5, 5.2, 8.8);
-  orbit.target.set(0, 0.6, 0);
+  if (state.depthMode) {
+    camera.position.set(3.4, 2.2, 11.2);
+    orbit.target.set(0, 1.4, -2.5);
+  } else if (state.envType === 'indoor_room') {
+    camera.position.set(1.8, 2.3, 9.4);
+    orbit.target.set(0, 1.3, -0.8);
+  } else {
+    camera.position.set(6.5, 5.2, 8.8);
+    orbit.target.set(0, 0.6, 0);
+  }
   orbit.update();
 };
+$('btn-dt-depth').onclick = () => { setDepthToggle(!state.depthMode); };
 
 $('dt-photo-input').addEventListener('change', e => {
   const f = e.target.files?.[0];
