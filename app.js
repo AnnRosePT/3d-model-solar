@@ -2174,6 +2174,18 @@ $('btn-snap').onclick = () => {
   syncUI(); runLive(); setStatus(`Snapped ${targets.length} panel(s) to roof slope.`, 'ok');
 };
 $('btn-undo').onclick = () => { const j = undoStack.pop(); if (!j) return; S = JSON.parse(j); loadLocation(); rebuild(); };
+window.addEventListener('keydown', e => {
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault(); $('btn-undo').click();
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (sel.size) { e.preventDefault(); $('btn-del').click(); }
+    else if (selObject) { e.preventDefault(); $('btn-obj-del').click(); }
+  } else if (e.key === 'Escape') {
+    sel.clear(); selObject = null; paintSelection(); updatePivot(); syncUI();
+  }
+});
 
 $('btn-prompt').onclick = applyPrompt;
 $('prompt').addEventListener('keydown', e => { if (e.key === 'Enter') applyPrompt(); });
