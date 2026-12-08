@@ -2202,6 +2202,14 @@ $('btn-particles').onclick = () => {
   $('btn-particles').classList.toggle('on', particlesEnabled);
   particleGroup.visible = particlesEnabled && layerMode !== 'sightline';
 };
+$('btn-snapshot').onclick = () => {
+  renderer.render(scene3, camera);
+  const a = document.createElement('a');
+  a.href = renderer.domElement.toDataURL('image/png');
+  a.download = `solartwin-${S.environmentType || '3d'}.png`;
+  a.click();
+  setStatus('Saved 3D view snapshot PNG.', 'ok');
+};
 $('health-tint').onchange = paintSelection;
 
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode));
