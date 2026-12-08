@@ -605,10 +605,13 @@ async function setLayerMode(m) {
   surrGroup.visible = !isDepth && !isSight && !isIndoor;
   depthGroup.visible = isDepth;
   particleGroup.visible = particlesEnabled && !isSight;
-  skyDome.visible = !isSight;
+  skyDome.visible = !isSight && !isIndoor;
   ground.visible = !isSight && !isIndoor;
+  compass.visible = !isSight && !isDepth && !isIndoor;
+  sunPathLine.visible = !isSight && !isDepth && !isIndoor;
+  moonPathLine.visible = !isSight && !isDepth && !isIndoor;
   arShadowPlane.visible = isSight;
-  renderer.setClearColor(0x000000, isSight ? 0 : 1);
+  renderer.setClearColor(isIndoor ? 0x09090b : 0x000000, isSight ? 0 : 1);
   scene3.background = null;
   if (isDepth) {
     orbit.target.set(0, 1.4, -2.5);
@@ -1219,11 +1222,7 @@ function rebuild() {
       mural.position.set(0, H * 0.49, -D / 2 + 0.11);
       archGroup.add(mural);
     }
-    // Sunlit courtyard lawn visible strictly outside the west/north windows
-    const yard = new THREE.Mesh(new THREE.PlaneGeometry(8, D + 8), new THREE.MeshStandardMaterial({ color: 0x76945d, roughness: 1 }));
-    yard.rotation.x = -Math.PI / 2; yard.position.set(-W / 2 - 4.4, -0.05, 0); yard.receiveShadow = true;
-    archGroup.add(yard);
-    // Warm indoor pendant lights
+    // Warm indoor pendant lights (room-only studio stage: no outdoor grass/yard)
     for (const lx of [-W * 0.22, W * 0.22]) {
       const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.8, 6), new THREE.MeshBasicMaterial({ color: 0x334155 }));
       cord.position.set(lx, H - 0.4, -D * 0.15);
@@ -1455,6 +1454,7 @@ function rebuild() {
   for (const id of [...sel]) if (!panelMap.has(id)) sel.delete(id);
   if (selObject && ((selObject.kind === 'tree' && !treeGroupMap.has(selObject.id)) || (selObject.kind === 'obstacle' && !obstacleGroupMap.has(selObject.id)) || (selObject.kind === 'prop' && !propGroupMap.has(selObject.id)))) selObject = null;
   paintSelection(); updatePivot(); rebuildSunPath(); updateSun(); rebuildParticles(); syncUI();
+  setLayerMode(layerMode);
 }
 
 function placePanel(p) {
@@ -1669,10 +1669,11 @@ function updateSun() {
   sunLight.intensity = up ? 2.6 * clamp(Math.sin(s.alt) * 3, 0.18, 1) : 0;
   const golden = clamp(1 - Math.sin(Math.max(0, s.alt)) * 4.5, 0, 1);
   sunLight.color.setRGB(1.0, 0.95 - golden * 0.24, 0.82 - golden * 0.42);
-  sunMarker.position.copy(v).multiplyScalar(25); sunMarker.visible = up;
+  const isInRoom = S.environmentType === 'indoor_room';
+  sunMarker.position.copy(v).multiplyScalar(25); sunMarker.visible = up && !isInRoom;
 
   const nightAmt = clamp(-Math.sin(s.alt) * 5 + 0.3, 0, 1);
-  moonMarker.position.copy(mv).multiplyScalar(25); moonMarker.visible = moonUp;
+  moonMarker.position.copy(mv).multiplyScalar(25); moonMarker.visible = moonUp && !isInRoom;
   moonLight.visible = moonUp && nightAmt > 0.15;
   moonLight.position.copy(mv).multiplyScalar(65); moonLight.target.position.set(0, 0, 0); moonLight.target.updateMatrixWorld();
   moonLight.intensity = moonUp ? 0.65 * nightAmt * clamp(Math.sin(mn.alt) * 3, 0.25, 1) : 0;

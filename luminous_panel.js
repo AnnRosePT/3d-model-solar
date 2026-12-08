@@ -476,10 +476,10 @@ function drawChart(canvasEl, pts, xKey, xMax, xUnit, gmpp, lmpps, pMax) {
   const sx = x => pad.l + (clamp(x, 0, xMax) / xMax) * cw;
   const sy = y => pad.t + ch - (clamp(y, 0, pMax) / pMax) * ch;
 
-  g.strokeStyle = 'rgba(148,163,184,0.14)';
+  g.strokeStyle = 'rgba(255,255,255,0.12)';
   g.lineWidth = 1 * dpr;
   g.font = `${9 * dpr}px system-ui, sans-serif`;
-  g.fillStyle = '#64748b';
+  g.fillStyle = '#b4b4bd';
   for (let t = 0; t <= 4; t++) {
     const yy = pad.t + (t / 4) * ch;
     g.beginPath(); g.moveTo(pad.l, yy); g.lineTo(W - pad.r, yy); g.stroke();
@@ -494,24 +494,25 @@ function drawChart(canvasEl, pts, xKey, xMax, xUnit, gmpp, lmpps, pMax) {
   const ordered = [...pts].sort((a, b) => a[xKey] - b[xKey]);
   g.beginPath();
   ordered.forEach((pt, idx) => { const px = sx(pt[xKey]), py = sy(pt.p); if (idx === 0) g.moveTo(px, py); else g.lineTo(px, py); });
-  g.strokeStyle = '#10b981'; g.lineWidth = 2 * dpr; g.stroke();
+  g.strokeStyle = '#ef4444'; g.lineWidth = 2.2 * dpr; g.stroke();
   g.lineTo(sx(ordered.at(-1)[xKey]), pad.t + ch); g.lineTo(sx(ordered[0][xKey]), pad.t + ch); g.closePath();
   const grad = g.createLinearGradient(0, pad.t, 0, pad.t + ch);
-  grad.addColorStop(0, 'rgba(16,185,129,0.26)'); grad.addColorStop(1, 'rgba(16,185,129,0)');
+  grad.addColorStop(0, 'rgba(206,17,38,0.34)'); grad.addColorStop(1, 'rgba(206,17,38,0.0)');
   g.fillStyle = grad; g.fill();
 
   lmpps.forEach(lp => {
     const lx = sx(lp[xKey]), ly = sy(lp.p);
-    g.fillStyle = '#f59e0b';
-    g.beginPath(); g.moveTo(lx, ly - 4.5 * dpr); g.lineTo(lx + 4.5 * dpr, ly); g.lineTo(lx, ly + 4.5 * dpr); g.lineTo(lx - 4.5 * dpr, ly); g.closePath(); g.fill();
+    g.fillStyle = '#ce1126';
+    g.strokeStyle = '#ffffff'; g.lineWidth = 1.2 * dpr;
+    g.beginPath(); g.moveTo(lx, ly - 5 * dpr); g.lineTo(lx + 5 * dpr, ly); g.lineTo(lx, ly + 5 * dpr); g.lineTo(lx - 5 * dpr, ly); g.closePath(); g.fill(); g.stroke();
   });
 
   const gx = sx(gmpp[xKey]), gy = sy(gmpp.p);
-  g.strokeStyle = 'rgba(16,185,129,0.45)'; g.setLineDash([3 * dpr, 3 * dpr]);
+  g.strokeStyle = 'rgba(255,255,255,0.45)'; g.setLineDash([3 * dpr, 3 * dpr]);
   g.beginPath(); g.moveTo(gx, gy); g.lineTo(gx, pad.t + ch); g.stroke(); g.setLineDash([]);
-  g.fillStyle = '#34d399'; g.beginPath(); g.arc(gx, gy, 4.5 * dpr, 0, Math.PI * 2); g.fill();
-  g.strokeStyle = '#ecfdf5'; g.lineWidth = 1.4 * dpr; g.stroke();
-  g.fillStyle = '#a7f3d0'; g.font = `bold ${9 * dpr}px system-ui, sans-serif`;
+  g.fillStyle = '#ffffff'; g.beginPath(); g.arc(gx, gy, 5 * dpr, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = '#ce1126'; g.lineWidth = 1.8 * dpr; g.stroke();
+  g.fillStyle = '#ffffff'; g.font = `bold ${9 * dpr}px system-ui, sans-serif`;
   g.fillText(`GMPP (${gmpp[xKey].toFixed(xUnit === 'A' ? 2 : 1)}${xUnit})`, clamp(gx - 30 * dpr, pad.l, W - 82 * dpr), Math.max(pad.t + 10 * dpr, gy - 7 * dpr));
 }
 

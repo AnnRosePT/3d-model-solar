@@ -6,7 +6,7 @@
 <title>SolarTwin — Interactive Rooftop Solar Digital Twin</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 <script type="importmap">
 { "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }
 </script>
@@ -16,7 +16,7 @@
   <header>
     <div class="brand-row">
       <h1>☀️ SolarTwin</h1>
-      <button id="btn-lc-toggle" class="badge ok" title="Toggle Luminous Core Physics Telemetry Panel">⚡ Luminous Core</button>
+      <button id="btn-lc-toggle" class="badge ok on" title="Toggle Luminous Core Physics Telemetry Panel">⚡ Luminous Core</button>
       <span id="backend-badge" class="badge">Connecting…</span>
     </div>
     <p class="sub">Design, visualize &amp; optimize your home solar array in 3 steps</p>
@@ -277,7 +277,7 @@
 </main>
 
 <!-- Integrated Luminous Core Physics-Informed Telemetry Panel -->
-<aside id="lc-drawer" class="lc-drawer hidden" aria-label="Luminous Core Telemetry">
+<aside id="lc-drawer" class="lc-drawer" aria-label="Luminous Core Telemetry">
   <div class="lc-head">
     <div>
       <strong>⚡ Luminous Core Telemetry</strong>
@@ -404,6 +404,6 @@
     <div id="lc-irr-grid" class="lc-irr-grid"></div>
   </div>
 </aside>
-<script type="module" src="app.js?v=8"></script>
+<script type="module" src="app.js?v=9"></script>
 </body>
 </html>
