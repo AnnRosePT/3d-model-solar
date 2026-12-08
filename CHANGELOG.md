@@ -2,6 +2,13 @@
 
 All notable changes to **SolarTwin** are documented in this file.
 
+## [0.4.0] — 2026-12-08
+### Added
+- Indoor room/hall (`indoor_room`) and open ground (`ground_field`) 3D reconstruction across Gemini Vision and offline SegFormer + Depth Anything V2.
+- Watertight `180px` 3D Photo Model diorama (`🧊 3D Photo Model`) with studio plinth and automatic routing for general uploads.
+- Detailed room cutouts (`buildWallWithCutout`), 25+ furniture/hardware prop builders, `TubeGeometry` cables, and uploaded photo wall projection.
+- **Sunbeam dust & solar energy particles** (`✨ Particles`), **Sunlit Indoor Hall** preset, keyboard shortcuts (`Ctrl+Z`, `Delete`, `Escape`), and one-click PNG **Snapshot** export.
+
 ## [0.3.0] — 2026-12-06
 ### Added
 - Guided 3-step onboarding wizard (**Build Roof → Place & Optimize → Simulate & Save**).
