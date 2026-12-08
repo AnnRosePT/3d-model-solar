@@ -445,46 +445,71 @@ const sharedWinMat = new THREE.MeshStandardMaterial({ color: 0x3b5875, emissive:
 let layerMode = 'arch';
 let arStream = null;
 let particlesEnabled = true;
-let dustSys = null, energySys = null;
+let dustSys = null, energySys = null, bgCrimsonSys = null, bgWhiteSys = null, shimmerSys = null;
 
-function makeParticleTexture() {
+function makeParticleTexture(star = false) {
   const c = document.createElement('canvas'); c.width = c.height = 64;
   const g = c.getContext('2d');
-  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+  if (star) {
+    g.translate(32, 32);
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const r = i % 2 === 0 ? 28 : 7;
+      const a = (i / 8) * Math.PI * 2;
+      if (i === 0) g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    g.closePath(); g.fill();
+  }
+  const gr = g.createRadialGradient(star ? 0 : 32, star ? 0 : 32, 2, star ? 0 : 32, star ? 0 : 32, 30);
   gr.addColorStop(0, 'rgba(255,255,255,1)');
-  gr.addColorStop(0.35, 'rgba(255,245,200,0.65)');
-  gr.addColorStop(1, 'rgba(255,245,200,0)');
-  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  gr.addColorStop(0.35, 'rgba(255,245,220,0.65)');
+  gr.addColorStop(1, 'rgba(255,245,220,0)');
+  g.fillStyle = gr;
+  g.fillRect(star ? -32 : 0, star ? -32 : 0, 64, 64);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-const particleTex = makeParticleTexture();
+const particleTex = makeParticleTexture(false);
+const sparkTex = makeParticleTexture(true);
 
 function rebuildParticles() {
   while (particleGroup.children.length) disposeObj(particleGroup.children.pop());
-  dustSys = null; energySys = null;
+  dustSys = null; energySys = null; bgCrimsonSys = null; bgWhiteSys = null; shimmerSys = null;
   const W = S.roof.width || 10, D = S.roof.depth || 8, H = S.roof.buildingHeight || 4;
   const isIndoor = S.environmentType === 'indoor_room';
 
-  // 1. Floating sunbeam dust motes (room sunlight air dust or outdoor atmospheric motes)
-  const dustN = 260;
-  const dPos = new Float32Array(dustN * 3), dVel = [];
-  for (let i = 0; i < dustN; i++) {
-    dPos[i * 3] = (Math.random() - 0.5) * (isIndoor ? W * 0.9 : W * 1.6);
-    dPos[i * 3 + 1] = isIndoor ? (0.15 + Math.random() * (H - 0.4)) : (0.3 + Math.random() * 6.5);
-    dPos[i * 3 + 2] = (Math.random() - 0.5) * (isIndoor ? D * 0.9 : D * 1.6);
-    dVel.push([(Math.random() - 0.35) * 0.008, (Math.random() - 0.5) * 0.005, (Math.random() - 0.5) * 0.006]);
-  }
-  const dustGeo = new THREE.BufferGeometry();
-  dustGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
-  const dustMat = new THREE.PointsMaterial({
-    map: particleTex, color: 0xffe9a3, size: isIndoor ? 0.14 : 0.24,
-    transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false
-  });
-  dustSys = new THREE.Points(dustGeo, dustMat);
-  dustSys.userData = { vel: dVel, W, D, H, isIndoor };
-  particleGroup.add(dustSys);
+  const makeField = (count, xSpan, yMin, yMax, zSpan, colorHex, size, opacity, tex, speedScale = 1) => {
+    const pos = new Float32Array(count * 3), vel = [];
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * xSpan;
+      pos[i * 3 + 1] = yMin + Math.random() * (yMax - yMin);
+      pos[i * 3 + 2] = (Math.random() - 0.5) * zSpan;
+      vel.push([(Math.random() - 0.5) * 0.012 * speedScale, (Math.random() - 0.35) * 0.009 * speedScale, (Math.random() - 0.5) * 0.012 * speedScale]);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      map: tex, color: colorHex, size, transparent: true, opacity,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    });
+    const pts = new THREE.Points(geo, mat);
+    pts.userData = { vel, hw: xSpan * 0.5, hd: zSpan * 0.5, yMin, yMax };
+    particleGroup.add(pts);
+    return pts;
+  };
 
-  // 2. Solar photon & cable energy-flow sparks
+  // 1. Background wide Crimson Red bokeh particles & Crisp White sparkle motes
+  bgCrimsonSys = makeField(140, 68, -2, 22, 68, 0xef4444, 0.58, 0.55, particleTex, 0.85);
+  bgWhiteSys = makeField(150, 72, -1, 24, 72, 0xffffff, 0.36, 0.65, sparkTex, 1.0);
+
+  // 2. Floating golden sunbeam dust motes inside room / above roof
+  dustSys = makeField(260, isIndoor ? W * 0.92 : W * 1.8, 0.15, isIndoor ? H - 0.3 : 7.5, isIndoor ? D * 0.92 : D * 1.8, 0xffe4a0, isIndoor ? 0.14 : 0.24, 0.72, particleTex, 0.75);
+
+  // 3. Upward drifting fine crystal shimmer particles
+  shimmerSys = makeField(140, isIndoor ? W * 1.4 : 34, 0.2, isIndoor ? H + 2.5 : 14, isIndoor ? D * 1.4 : 34, 0xfca5a5, 0.22, 0.55, sparkTex, 1.15);
+
+  // 4. Solar photon & cable energy-flow sparks
   const enN = 180;
   const ePos = new Float32Array(enN * 3), eMeta = [];
   for (let i = 0; i < enN; i++) {
@@ -495,8 +520,8 @@ function rebuildParticles() {
   const enGeo = new THREE.BufferGeometry();
   enGeo.setAttribute('position', new THREE.BufferAttribute(ePos, 3));
   const enMat = new THREE.PointsMaterial({
-    map: particleTex, color: 0x38bdf8, size: isIndoor ? 0.16 : 0.26,
-    transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false
+    map: sparkTex, color: 0x38bdf8, size: isIndoor ? 0.18 : 0.28,
+    transparent: true, opacity: 0.88, blending: THREE.AdditiveBlending, depthWrite: false
   });
   energySys = new THREE.Points(enGeo, enMat);
   energySys.userData = { meta: eMeta };
@@ -506,38 +531,43 @@ function rebuildParticles() {
 
 function updateParticles() {
   if (!particlesEnabled || !particleGroup.visible) return;
+  const now = performance.now() * 0.001;
   const up = curSun.alt > 0.03;
   const sunStrength = up ? clamp(Math.sin(curSun.alt) * 2.5, 0.2, 1.0) : 0.08;
   const sv = sunVector(Math.max(0.15, curSun.alt), curSun.az);
 
-  if (dustSys) {
-    const { vel, W, D, H, isIndoor } = dustSys.userData;
-    const pos = dustSys.geometry.attributes.position;
-    dustSys.material.opacity = isIndoor ? (0.35 + sunStrength * 0.5) : (sunStrength * 0.55);
+  const stepField = (sys, driftX = 0, driftY = 0, pulseBase = 0.55) => {
+    if (!sys) return;
+    const { vel, hw, hd, yMin, yMax } = sys.userData;
+    const pos = sys.geometry.attributes.position;
+    sys.material.opacity = pulseBase + Math.sin(now * 1.4) * 0.12;
     for (let i = 0; i < pos.count; i++) {
-      let x = pos.getX(i) + vel[i][0] + (isIndoor ? 0.0025 : sv.x * -0.003);
-      let y = pos.getY(i) + vel[i][1] + Math.sin(performance.now() * 0.001 + i) * 0.0015;
+      let x = pos.getX(i) + vel[i][0] + driftX;
+      let y = pos.getY(i) + vel[i][1] + driftY + Math.sin(now + i * 0.7) * 0.0018;
       let z = pos.getZ(i) + vel[i][2];
-      const hw = isIndoor ? W * 0.45 : W * 0.85, hd = isIndoor ? D * 0.45 : D * 0.85;
       if (x > hw) x = -hw; else if (x < -hw) x = hw;
       if (z > hd) z = -hd; else if (z < -hd) z = hd;
-      const minY = 0.15, maxY = isIndoor ? H - 0.35 : 6.8;
-      if (y > maxY) y = minY; else if (y < minY) y = maxY;
+      if (y > yMax) y = yMin; else if (y < yMin) y = yMax;
       pos.setXYZ(i, x, y, z);
     }
     pos.needsUpdate = true;
-  }
+  };
+
+  stepField(bgCrimsonSys, 0.003, 0.001, 0.48);
+  stepField(bgWhiteSys, -0.002, 0.002, 0.58);
+  stepField(shimmerSys, 0.0, 0.006, 0.45);
+  stepField(dustSys, S.environmentType === 'indoor_room' ? 0.0025 : sv.x * -0.003, 0, 0.35 + sunStrength * 0.45);
 
   if (energySys) {
     const pos = energySys.geometry.attributes.position;
     const panels = S.panels || [];
     const cables = S.cables || [];
-    energySys.material.opacity = up && panels.length ? (0.4 + sunStrength * 0.55) : 0.0;
+    energySys.material.opacity = up && panels.length ? (0.45 + sunStrength * 0.5) : 0.0;
     if (up && panels.length) {
       const { meta } = energySys.userData;
       for (let i = 0; i < pos.count; i++) {
         const m = meta[i];
-        m.t = (m.t + (m.mode === 'cable' ? 0.012 : 0.014) * (0.4 + sunStrength)) % 1.0;
+        m.t = (m.t + (m.mode === 'cable' ? 0.012 : 0.015) * (0.4 + sunStrength)) % 1.0;
         if (m.mode === 'cable' && cables.length) {
           const cb = cables[m.idx % cables.length];
           const pts = cb.points;
@@ -876,17 +906,48 @@ function buildSurroundings(W, D, H) {
     hedge.position.set(sx * (1.9 + hLen / 2 + 0.2), y0 + 0.275, lotD / 2 - 0.65);
     hedge.castShadow = hedge.receiveShadow = true; surrGroup.add(hedge);
   }
-  const drive = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.04, 5.2), new THREE.MeshStandardMaterial({ color: 0x8d8982, roughness: 0.95 }));
-  drive.position.set(0, y0 + 0.02, D / 2 + 2.6); drive.receiveShadow = true; surrGroup.add(drive);
+  const drive = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.045, 5.4), new THREE.MeshStandardMaterial({ color: 0x8d8982, roughness: 0.94 }));
+  drive.position.set(0, y0 + 0.022, D / 2 + 2.7); drive.receiveShadow = true; surrGroup.add(drive);
 
-  const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(66, 0.1, 2.1), new THREE.MeshStandardMaterial({ color: 0xb7b2a8, roughness: 0.92 }));
-  sidewalk.position.set(0, y0 + 0.05, lotD / 2 + 1.25); sidewalk.receiveShadow = true; surrGroup.add(sidewalk);
-  const road = new THREE.Mesh(new THREE.BoxGeometry(70, 0.03, 6.2), new THREE.MeshStandardMaterial({ color: 0x2e333b, roughness: 0.96 }));
-  road.position.set(0, y0 + 0.015, lotD / 2 + 5.4); road.receiveShadow = true; surrGroup.add(road);
+  // Continuous horizon-to-horizon front avenue + curbs + lane markings + perpendicular corner street
+  const roadZ = lotD / 2 + 5.4;
+  const swMat = new THREE.MeshStandardMaterial({ color: 0xb7b2a8, roughness: 0.92 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0x8f8a82, roughness: 0.9 });
+  const roadMat = new THREE.MeshStandardMaterial({ color: 0x242830, roughness: 0.95 });
   const dashMat = new THREE.MeshBasicMaterial({ color: 0xe5c86b });
-  for (let dx = -28; dx <= 28; dx += 4.5) {
-    const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.14), dashMat);
-    dash.rotation.x = -Math.PI / 2; dash.position.set(dx, y0 + 0.035, lotD / 2 + 5.4); surrGroup.add(dash);
+  const lineMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+
+  const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(148, 0.1, 2.2), swMat);
+  sidewalk.position.set(0, y0 + 0.05, lotD / 2 + 1.25); sidewalk.receiveShadow = true; surrGroup.add(sidewalk);
+  const farSidewalk = new THREE.Mesh(new THREE.BoxGeometry(148, 0.1, 1.8), swMat);
+  farSidewalk.position.set(0, y0 + 0.05, roadZ + 4.1); farSidewalk.receiveShadow = true; surrGroup.add(farSidewalk);
+
+  const road = new THREE.Mesh(new THREE.BoxGeometry(150, 0.03, 6.4), roadMat);
+  road.position.set(0, y0 + 0.015, roadZ); road.receiveShadow = true; surrGroup.add(road);
+
+  for (const ez of [roadZ - 3.05, roadZ + 3.05]) {
+    const edge = new THREE.Mesh(new THREE.PlaneGeometry(148, 0.1), lineMat);
+    edge.rotation.x = -Math.PI / 2; edge.position.set(0, y0 + 0.034, ez); surrGroup.add(edge);
+  }
+  for (let dx = -70; dx <= 70; dx += 4.5) {
+    const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.14), dashMat);
+    dash.rotation.x = -Math.PI / 2; dash.position.set(dx, y0 + 0.036, roadZ); surrGroup.add(dash);
+  }
+
+  // Continuous perpendicular cross-avenue + zebra crossing
+  const crossX = -lotW / 2 - 14.5;
+  const crossRoad = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.028, 150), roadMat);
+  crossRoad.position.set(crossX, y0 + 0.014, 0); crossRoad.receiveShadow = true; surrGroup.add(crossRoad);
+  const crossCurb = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.09, 148), curbMat);
+  crossCurb.position.set(crossX + 3.85, y0 + 0.045, 0); crossCurb.receiveShadow = true; surrGroup.add(crossCurb);
+  for (let dz = -70; dz <= 70; dz += 4.5) {
+    if (Math.abs(dz - roadZ) < 4.5) continue;
+    const cdash = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 2.2), dashMat);
+    cdash.rotation.x = -Math.PI / 2; cdash.position.set(crossX, y0 + 0.035, dz); surrGroup.add(cdash);
+  }
+  for (let cz = -2.2; cz <= 2.2; cz += 0.85) {
+    const zbar = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 0.36), lineMat);
+    zbar.rotation.x = -Math.PI / 2; zbar.position.set(crossX + 4.4, y0 + 0.037, roadZ + cz); surrGroup.add(zbar);
   }
 
   const carG = new THREE.Group();
@@ -900,10 +961,10 @@ function buildSurroundings(W, D, H) {
     const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 14), tireMat);
     wh.rotation.x = Math.PI / 2; wh.position.set(wx, 0.32, wz); carG.add(wh);
   }
-  carG.position.set(lotW * 0.42, y0 + 0.03, lotD / 2 + 3.6); surrGroup.add(carG);
+  carG.position.set(lotW * 0.42, y0 + 0.03, roadZ - 1.5); surrGroup.add(carG);
 
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x3d4652, metalness: 0.6, roughness: 0.4 });
-  for (const lx of [-lotW * 0.68, lotW * 0.68]) {
+  for (const lx of [-46, -24, -lotW * 0.68, lotW * 0.68, 28, 50]) {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 4.4, 8), poleMat);
     pole.position.set(lx, y0 + 2.2, lotD / 2 + 1.4); pole.castShadow = true;
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.08, 0.85), poleMat);
