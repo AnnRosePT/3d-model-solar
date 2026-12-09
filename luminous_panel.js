@@ -96,7 +96,9 @@ const state = {
   scene: null,
   selIds: [],
   healthMap: new Map(),
-  meta: null
+  meta: null,
+  hilLive: null,
+  lastUploadedImgEl: null
 };
 
 let hooks = {
@@ -161,7 +163,7 @@ function solveSeriesParallelArray(irrList, nSeries, nParallel, pNomRef, vNomRef,
   return { pAct, vMp: bestV, iMp: bestI, lmpps };
 }
 
-export function analyzeUploadedPhotoPV(imgEl) {
+export function analyzeUploadedPhotoPV(imgEl, { forceCenterRegion = false } = {}) {
   const W = 160, H = 120;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const ctx = c.getContext('2d');
@@ -169,27 +171,56 @@ export function analyzeUploadedPhotoPV(imgEl) {
   const px = ctx.getImageData(0, 0, W, H).data;
 
   const isPv = new Uint8Array(W * H);
+  const isMonoDark = new Uint8Array(W * H);
   const lum = new Float32Array(W * H);
   let pvCount = 0;
+  let monoCount = 0;
 
   for (let i = 0; i < W * H; i++) {
     const r = px[i * 4], g = px[i * 4 + 1], b = px[i * 4 + 2];
     lum[i] = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+    const sat = maxC - minC;
     if ((b > r + 10 && b >= g + 2 && r < 135 && b < 210) || (r < 66 && g < 80 && b < 112 && b >= r + 4)) {
       isPv[i] = 1; pvCount++;
+    } else if (sat < 28 && lum[i] >= 0.04 && lum[i] <= 0.36) {
+      isMonoDark[i] = 1; monoCount++;
     }
   }
 
-  const pvFrac = pvCount / (W * H);
-  if (pvFrac < 0.025) return { detected: false, pvFrac };
-
-  const rowHits = new Int32Array(H), colHits = new Int32Array(W);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (isPv[y * W + x]) { rowHits[y]++; colHits[x]++; }
-  const minRow = Math.max(2, Math.round(W * 0.035)), minCol = Math.max(2, Math.round(H * 0.035));
+  let detectionMode = 'auto-pv';
+  let activeMask = isPv;
+  let pvFrac = pvCount / (W * H);
   let x0 = W, x1 = 0, y0 = H, y1 = 0;
-  for (let y = 0; y < H; y++) if (rowHits[y] >= minRow) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-  for (let x = 0; x < W; x++) if (colHits[x] >= minCol) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
-  if (x1 <= x0 + 6 || y1 <= y0 + 6) return { detected: false, pvFrac };
+
+  if (forceCenterRegion) {
+    detectionMode = 'manual-center';
+    x0 = Math.round(W * 0.25);
+    x1 = Math.round(W * 0.75);
+    y0 = Math.round(H * 0.25);
+    y1 = Math.round(H * 0.75);
+    pvFrac = 0.25;
+  } else {
+    if (pvFrac < 0.025) {
+      // Secondary dark monocrystalline / low-saturation uniform region check
+      const monoFrac = monoCount / (W * H);
+      if (monoFrac < 0.035) {
+        return { detected: false, canManualFallback: true, pvFrac };
+      }
+      detectionMode = 'monocrystalline-dark';
+      activeMask = isMonoDark;
+      pvFrac = monoFrac;
+    }
+
+    const rowHits = new Int32Array(H), colHits = new Int32Array(W);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (activeMask[y * W + x]) { rowHits[y]++; colHits[x]++; }
+    const minRow = Math.max(2, Math.round(W * 0.035)), minCol = Math.max(2, Math.round(H * 0.035));
+    for (let y = 0; y < H; y++) if (rowHits[y] >= minRow) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    for (let x = 0; x < W; x++) if (colHits[x] >= minCol) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); }
+    if (x1 <= x0 + 6 || y1 <= y0 + 6) {
+      return { detected: false, canManualFallback: true, pvFrac };
+    }
+  }
 
   const sampleGrid = (cols, rows) => {
     const rawL = [];
@@ -204,7 +235,7 @@ export function analyzeUploadedPhotoPV(imgEl) {
           for (let xx = sx0; xx < sx1; xx++) {
             const idx = yy * W + xx;
             allSum += lum[idx]; allCnt++;
-            if (isPv[idx]) { sum += lum[idx]; cnt++; }
+            if (activeMask[idx]) { sum += lum[idx]; cnt++; }
           }
         }
         rawL.push(cnt >= 3 ? (sum / cnt) : (allSum / Math.max(1, allCnt)));
@@ -237,7 +268,7 @@ export function analyzeUploadedPhotoPV(imgEl) {
     elm = 'Weather / Ambient Irradiance Drift'; mitigation = 'Hold Mitigation (False Alarm Prevented)'; faultType = 'clouds';
   }
 
-  return { detected: true, pvFrac, irr20, irr6, elm, mitigation, removable, faultType, meanG: Math.round(meanG), shadedCount: lowCells };
+  return { detected: true, detectionMode, pvFrac, irr20, irr6, elm, mitigation, removable, faultType, meanG: Math.round(meanG), shadedCount: lowCells };
 }
 
 function setScaleMode(mode) {
@@ -248,41 +279,70 @@ function setScaleMode(mode) {
   refreshLuminous();
 }
 
+function applyPhotoPVAnalysis(a) {
+  if (a.detected) {
+    state.uploadedScenario = {
+      id: 'uploaded',
+      title: a.detectionMode === 'manual-center' ? 'Uploaded Photo (Center 50% PV)' : 'Uploaded Panel Photo (Live)',
+      sub: `From uploaded PV [${a.detectionMode}] (${a.shadedCount}/20 shaded · avg ${a.meanG} W/m²)`,
+      elm: a.elm,
+      mitigation: a.mitigation,
+      removable: a.removable,
+      faultType: a.faultType,
+      irr20: a.irr20,
+      irr6: a.irr6,
+      lmpps: []
+    };
+    state.scenarioId = 'uploaded';
+    state.mitigated = false;
+    state.mitigatingAnim = false;
+    $('lc-manual-pv-banner').classList.add('hidden');
+    $('lc-recovery-badge').classList.add('hidden');
+    $('lc-drawer').classList.remove('hidden');
+    $('btn-lc-toggle').classList.add('on');
+    setScaleMode('photo');
+    renderScenarioButtons();
+  } else {
+    state.uploadedScenario = null;
+    $('lc-manual-pv-banner').classList.toggle('hidden', !state.lastUploadedImgEl);
+    setScaleMode('photo');
+    renderScenarioButtons();
+  }
+  refreshLuminous();
+}
+
 export function setUploadedPhotoPVFromUrl(url, meta = null) {
   if (meta) state.meta = meta;
   if (!url) return;
   const img = new Image();
   img.onload = () => {
-    const a = analyzeUploadedPhotoPV(img);
-    if (a.detected) {
-      state.uploadedScenario = {
-        id: 'uploaded',
-        title: 'Uploaded Panel Photo (Live)',
-        sub: `From uploaded PV (${a.shadedCount}/20 shaded · avg ${a.meanG} W/m²)`,
-        elm: a.elm,
-        mitigation: a.mitigation,
-        removable: a.removable,
-        faultType: a.faultType,
-        irr20: a.irr20,
-        irr6: a.irr6,
-        lmpps: []
-      };
-      state.scenarioId = 'uploaded';
-      state.mitigated = false;
-      state.mitigatingAnim = false;
-      $('lc-recovery-badge').classList.add('hidden');
-      $('lc-drawer').classList.remove('hidden');
-      $('btn-lc-toggle').classList.add('on');
-      setScaleMode('photo');
-      renderScenarioButtons();
-    } else {
-      state.uploadedScenario = null;
-      setScaleMode('photo');
-      renderScenarioButtons();
-    }
-    refreshLuminous();
+    state.lastUploadedImgEl = img;
+    applyPhotoPVAnalysis(analyzeUploadedPhotoPV(img));
   };
   img.src = url;
+}
+
+export function setLuminousScenario(scenId) {
+  if (scenId === 'uploaded' && !state.uploadedScenario) return;
+  state.scenarioId = scenId;
+  state.mitigated = false;
+  state.mitigatingAnim = false;
+  $('lc-recovery-badge').classList.add('hidden');
+  renderScenarioButtons();
+  refreshLuminous();
+}
+
+export function triggerLuminousMitigation() {
+  const btn = $('lc-btn-mitigate');
+  if (!btn) return;
+  if (btn.disabled) {
+    // If called from Copilot on healthy/other scenario, auto-clear or notify
+    state.mitigated = true;
+    state.mitigatingAnim = false;
+    refreshLuminous();
+    return;
+  }
+  btn.click();
 }
 
 export function syncLuminousScene({ scene, selIds = [], meta = null, healthMap = null } = {}) {
@@ -422,6 +482,13 @@ export function computeLuminousTelemetry() {
     iMp = scen.iMp * iScale * sunFac * iTempFac;
     pAct = scen.pAct * pScale * sunFac * vTempFac * iTempFac;
     lmpps = scen.lmpps || [];
+  }
+
+  // Override with live ESP32/Arduino USB serial telemetry when HIL hardware is connected
+  if (state.hilLive?.connected) {
+    vMp = state.hilLive.v;
+    iMp = state.hilLive.i;
+    pAct = state.hilLive.p;
   }
 
   const residual = pAct - pExp;
@@ -682,6 +749,32 @@ export function initLuminousPanel(userHooks = {}) {
   };
   attachHover($('lc-cv-pv'), 'v', 1.04);
   attachHover($('lc-cv-pi'), 'i', 1.06);
+
+  $('lc-btn-center-pv').onclick = () => {
+    if (!state.lastUploadedImgEl) return;
+    applyPhotoPVAnalysis(analyzeUploadedPhotoPV(state.lastUploadedImgEl, { forceCenterRegion: true }));
+  };
+
+  async function pollHilTelemetry() {
+    try {
+      const r = await fetch('/api/telemetry');
+      if (!r.ok) return;
+      const d = await r.json();
+      const badge = $('lc-hil-badge');
+      if (d.connected) {
+        state.hilLive = d;
+        badge.className = 'lc-hil-badge live';
+        badge.textContent = `HIL: LIVE SERIAL (${d.port || 'USB'})`;
+        refreshLuminous();
+      } else {
+        if (state.hilLive) { state.hilLive = null; refreshLuminous(); }
+        badge.className = 'lc-hil-badge sim';
+        badge.textContent = 'HIL: PHYSICS SIM';
+      }
+    } catch { /* silent fallback to physics sim */ }
+  }
+  pollHilTelemetry();
+  setInterval(pollHilTelemetry, 3000);
 
   if (location.pathname.startsWith('/digital-twin')) {
     $('lc-drawer').classList.remove('hidden');
