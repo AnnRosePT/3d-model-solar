@@ -6,7 +6,7 @@
 <title>SolarTwin — Interactive Rooftop Solar Digital Twin</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 <script type="importmap">
 { "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }
 </script>
@@ -65,7 +65,13 @@
     </div>
 
     <div class="card">
-      <h3>Or start from a quick roof preset</h3>
+      <h3>Demo Presets (1-Click Conference Mode)</h3>
+      <div class="demo-preset-bar" id="demo-presets-bar">
+        <button class="demo-btn" data-demo-preset="rooftop_shade">☀️ Rooftop Array (Partial Shade)</button>
+        <button class="demo-btn" data-demo-preset="outdoor_house">🏡 Outdoor House (3D Relief)</button>
+        <button class="demo-btn" data-demo-preset="indoor_lab">🏛️ Indoor Lab Testbed</button>
+      </div>
+      <h3 style="margin-top:10px">Or start from a roof template</h3>
       <div class="preset-grid">
         <button class="preset-btn" data-preset="terrace">🏢 Flat Terrace</button>
         <button class="preset-btn" data-preset="sloped">🏡 Sloped Tile Roof</button>
@@ -278,7 +284,8 @@
       </div>
       <div class="copilot-input-row">
         <span class="spark">✨</span>
-        <input id="prompt" placeholder="Ask Copilot: e.g. 'tilt all panels to 15 degrees' or 'move tank to east corner'">
+        <input id="prompt" placeholder="Ask Copilot: e.g. 'shade', 'mitigate', 'reset', 'indoor', 'outdoor'">
+        <span id="copilot-source-badge" class="badge hidden">Offline Fallback</span>
         <button id="btn-prompt" class="primary">Apply</button>
       </div>
     </div>
@@ -292,7 +299,10 @@
       <strong>⚡ Luminous Core Telemetry</strong>
       <div class="lc-sub">ESP32 → ADS1115 16-bit ADC → Raspberry Pi 5 ELM</div>
     </div>
-    <button id="lc-close" title="Close Telemetry Panel">×</button>
+    <div style="display:flex;align-items:center;gap:6px">
+      <span id="lc-hil-badge" class="lc-hil-badge sim">HIL: PHYSICS SIM</span>
+      <button id="lc-close" title="Close Telemetry Panel">×</button>
+    </div>
   </div>
 
   <div class="lc-scale-toggle three" role="group" aria-label="Array scale selector">
@@ -312,6 +322,11 @@
       <div class="lc-meas-item"><span>Orientation</span><strong id="lc-meas-orient">—</strong></div>
       <div class="lc-meas-item"><span>Scene Detail</span><strong id="lc-meas-detail">—</strong></div>
     </div>
+  </div>
+
+  <div id="lc-manual-pv-banner" class="lc-manual-pv hidden">
+    <span>No auto-detected PV region in photo (&lt;2.5%).</span>
+    <button id="lc-btn-center-pv" class="lc-mini-btn">🎯 Use Center Region as PV Array</button>
   </div>
 
   <div class="lc-sliders">
@@ -413,6 +428,6 @@
     <div id="lc-irr-grid" class="lc-irr-grid"></div>
   </div>
 </aside>
-<script type="module" src="app.js?v=11"></script>
+<script type="module" src="app.js?v=12"></script>
 </body>
 </html>
