@@ -603,6 +603,10 @@ export function refreshLuminous() {
   hooks.onVisual({ ...tel, irrList, activeFault: state.mitigated && baseScen.removable ? 'none' : scen.faultType, mitigated: state.mitigated });
 }
 
+export function getLastLuminousTelemetry() {
+  return computeLuminousTelemetry();
+}
+
 export function initLuminousPanel(userHooks = {}) {
   hooks = { ...hooks, ...userHooks };
   renderScenarioButtons();

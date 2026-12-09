@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { initLuminousPanel, setSunElevationFrom3D, setUploadedPhotoPVFromUrl, syncLuminousScene } from './luminous_panel.js?v=2';
+import { getLastLuminousTelemetry, initLuminousPanel, setSunElevationFrom3D, setUploadedPhotoPVFromUrl, syncLuminousScene } from './luminous_panel.js?v=2';
 let lastReconMeta = null;
 let lcDrivingSun = false;
 
@@ -445,6 +445,9 @@ const sharedWinMat = new THREE.MeshStandardMaterial({ color: 0x3b5875, emissive:
 let layerMode = 'arch';
 let arStream = null;
 let particlesEnabled = true;
+let labelsEnabled = true;
+let pinAnchors = [];
+const _projVec = new THREE.Vector3();
 let dustSys = null, energySys = null, bgCrimsonSys = null, bgWhiteSys = null, shimmerSys = null;
 
 function makeParticleTexture(star = false) {
@@ -643,6 +646,8 @@ async function setLayerMode(m) {
   arShadowPlane.visible = isSight;
   renderer.setClearColor(isIndoor ? 0x09090b : 0x000000, isSight ? 0 : 1);
   scene3.background = null;
+  scene3.fog = (!isIndoor && !isSight && !isDepth) ? new THREE.FogExp2(0x1b0d11, 0.0055) : null;
+  if ($('hud-labels')) $('hud-labels').style.display = (labelsEnabled && !isSight) ? 'block' : 'none';
   if (isDepth) {
     orbit.target.set(0, 1.4, -2.5);
     camera.position.set(3.4, 2.2, 11.2);
@@ -1511,6 +1516,66 @@ function rebuild() {
   }
   const camIsoLabels = { indoor_room: '🏛️ 3D Room View', exterior_house: '🏡 3D House View', ground_field: '🌾 3D Site View' };
   $('btn-cam-iso').textContent = camIsoLabels[S.environmentType] || '🏠 3D Roof View';
+
+  // Populate 3D hardware callout anchors & compact outdoor weather/ESP32/battery props
+  pinAnchors = [];
+  const tel = getLastLuminousTelemetry();
+  const nSeries = Math.max(1, tel?.nSeries || 5);
+  S.panels.forEach((p, idx) => {
+    const e = panelMap.get(p.id);
+    if (!e) return;
+    const strChar = String.fromCharCode(65 + Math.floor(idx / nSeries));
+    const modNum = (idx % nSeries) + 1;
+    const wp = new THREE.Vector3(p.x, (e.group.position.y || 0) + (e.mesh.position.y || 0.5) + 0.52, p.z);
+    pinAnchors.push({ kind: 'panel', id: p.id, idx, pos: wp, title: `String ${strChar} · ${strChar}${modNum}`, sub: `${p.wattage || 450} W · ${Math.round(p.tilt)}°` });
+  });
+
+  if (isIndoor) {
+    (S.props || []).forEach(pr => {
+      if (!['power_station', 'battery', 'water_cooler', 'board'].includes(pr.type)) return;
+      const lbl = pr.type === 'power_station' ? 'Inverter / Power Station' : (pr.type === 'battery' ? 'Battery Pack · SOC 85%' : pr.type.replace('_', ' '));
+      pinAnchors.push({ kind: 'hw', pos: new THREE.Vector3(pr.x, (pr.y || 0) + (pr.height || 0.6) + 0.28, pr.z), title: lbl, sub: pr.type === 'power_station' ? 'INV-01 · Eff: 98.2%' : 'Live Telemetry' });
+    });
+    if (S.panels.length) {
+      pinAnchors.push({ kind: 'hw', pos: new THREE.Vector3(0, 0.55, D * 0.32), title: 'ESP32 · Edge Controller', sub: 'ADS1115 · RPi 5 ELM Live' });
+    }
+  } else {
+    const baseY = isGround ? 0 : 0.02;
+    // Compact Weather Station mast on north-west roof/site corner
+    const wsMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7, roughness: 0.35 });
+    const wsX = -W * 0.42, wsZ = -D * 0.4;
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 2.2, 8), wsMat);
+    mast.position.set(wsX, baseY + 1.1, wsZ); mast.castShadow = true;
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.04, 0.04), wsMat);
+    arm.position.set(wsX, baseY + 2.05, wsZ);
+    const pyr = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.08, 10), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+    pyr.position.set(wsX + 0.25, baseY + 2.12, wsZ);
+    archGroup.add(mast, arm, pyr);
+    pinAnchors.push({ kind: 'hw', pos: new THREE.Vector3(wsX, baseY + 2.45, wsZ), title: 'Weather Station', sub: 'Online · 1000 W/m²' });
+
+    // Compact Battery Pack + ESP32 Edge Node beside the array/parapet
+    const bx = W * 0.34, bz = D * 0.28;
+    const bBox = addEdges(new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.72, 0.42), new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.55 })));
+    bBox.position.set(bx, baseY + 0.36, bz); bBox.castShadow = true;
+    const bLed = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 0.03), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+    bLed.position.set(bx, baseY + 0.52, bz + 0.22);
+    archGroup.add(bBox, bLed);
+    pinAnchors.push({ kind: 'hw', pos: new THREE.Vector3(bx, baseY + 1.02, bz), title: 'Battery Pack', sub: 'BESS-01 · SOC: 85%' });
+
+    const ex = -W * 0.28, ez = D * 0.34;
+    const eBox = addEdges(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.26, 0.24), new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.45 })));
+    eBox.position.set(ex, baseY + 0.13, ez);
+    archGroup.add(eBox);
+    pinAnchors.push({ kind: 'hw', pos: new THREE.Vector3(ex, baseY + 0.55, ez), title: 'ESP32 · Edge Controller', sub: '860 SPS · ELM Active' });
+
+    if ((S.hardware || []).length) {
+      const hw = S.hardware[0];
+      const hx = hw.wall === 'west' ? -(W / 2 - pt - 0.12) : (W / 2 - pt - 0.12);
+      pinAnchors.push({ kind: 'hw', pos: new THREE.Vector3(hx, Math.max(0.95, ph + 0.35), 0), title: 'Inverter', sub: 'INV-01 · Eff: 98.2%' });
+    }
+  }
+  rebuild3DLabels();
+
   compass.children.forEach(s => s.position.set(s.userData.x * (W / 2 + 1.8), 0.3, s.userData.z * (D / 2 + 1.8)));
   for (const id of [...sel]) if (!panelMap.has(id)) sel.delete(id);
   if (selObject && ((selObject.kind === 'tree' && !treeGroupMap.has(selObject.id)) || (selObject.kind === 'obstacle' && !obstacleGroupMap.has(selObject.id)) || (selObject.kind === 'prop' && !propGroupMap.has(selObject.id)))) selObject = null;
@@ -1543,6 +1608,8 @@ function placePanel(p) {
     });
     e.struts.userData.purlin.position.set(0, 0.12 + (hFront + hBack) * 0.46, 0);
   }
+  const anchor = pinAnchors.find(a => a.kind === 'panel' && a.id === p.id);
+  if (anchor) anchor.pos.set(p.x, (e.group.position.y || 0) + (e.mesh.position.y || 0.5) + 0.52, p.z);
 }
 
 function paintSelection() {
@@ -1878,6 +1945,55 @@ function simulateYear(opts = { nu: 3, nv: 4, step: 1 }) {
   return { monthly, total, totalClear };
 }
 
+function rebuild3DLabels() {
+  const wrap = $('hud-labels');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  pinAnchors.forEach(a => {
+    const el = document.createElement('div');
+    el.className = 'pin3d ' + (a.kind === 'hw' ? 'hw' : '');
+    el.innerHTML = `<div class="pin3d-top"><span class="pin3d-dot"></span><span>${a.title}</span></div><div class="pin3d-sub">${a.sub}</div>`;
+    if (a.kind === 'panel') {
+      el.onclick = () => { sel.clear(); sel.add(a.id); selObject = null; paintSelection(); updatePivot(); syncUI(); };
+    }
+    wrap.appendChild(el);
+    a.el = el;
+  });
+}
+
+function update3DLabels() {
+  const wrap = $('hud-labels');
+  if (!wrap || !labelsEnabled || layerMode === 'sightline') return;
+  const r = $('stage').getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  const tel = getLastLuminousTelemetry();
+  const irrList = tel?.irrList || [];
+  const modV = tel && tel.nSeries ? (tel.vMp / tel.nSeries) : 18.6;
+
+  pinAnchors.forEach(a => {
+    if (!a.el) return;
+    _projVec.copy(a.pos).project(camera);
+    if (_projVec.z > 1 || _projVec.z < -1) { a.el.style.display = 'none'; return; }
+    const x = (_projVec.x * 0.5 + 0.5) * r.width;
+    const y = (-_projVec.y * 0.5 + 0.5) * r.height;
+    if (x < -40 || x > r.width + 40 || y < 10 || y > r.height - 60) { a.el.style.display = 'none'; return; }
+    a.el.style.display = 'block';
+    a.el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) translate(-50%, -100%)`;
+
+    if (a.kind === 'panel' && irrList.length) {
+      const g = irrList[a.idx % irrList.length] ?? 1000;
+      const vCell = g < 360 ? -0.7 : (modV * clamp(g / 1000, 0.72, 1.03));
+      const subEl = a.el.querySelector('.pin3d-sub');
+      if (subEl) subEl.textContent = `${g} W/m² · ${vCell.toFixed(1)}V`;
+      a.el.className = 'pin3d ' + (g >= 850 ? '' : (g >= 450 ? 'warn' : 'fault'));
+    } else if (a.title === 'Weather Station' && irrList.length) {
+      const meanG = Math.round(irrList.reduce((acc, xVal) => acc + xVal, 0) / irrList.length);
+      const subEl = a.el.querySelector('.pin3d-sub');
+      if (subEl) subEl.textContent = `Online · ${meanG} W/m²`;
+    }
+  });
+}
+
 /* ----------------------------------------------------------------- live KPI */
 let liveQueued = false;
 function runLive() { if (liveQueued) return; liveQueued = true; requestAnimationFrame(() => { liveQueued = false; liveNow(); }); }
@@ -1900,7 +2016,14 @@ function liveNow() {
   });
   paintSelection();
   const sunPct = wc > 0 ? Math.round((w / wc) * 100) : 100;
-  el.innerHTML = `<b>${(w / 1000).toFixed(2)} kW</b> right now<br>${sunPct}% unshaded sun · ${kwp.toFixed(2)} kWp`;
+  const tel = getLastLuminousTelemetry();
+  const isFault = (tel?.lossPct || 0) >= 8 || sunPct < 80;
+  const busV = tel ? tel.vMp.toFixed(1) : '0.0';
+  const effPct = tel ? Math.max(0, 100 - tel.lossPct).toFixed(1) : '98.2';
+  el.innerHTML =
+    `<div class="live-det"><span>● DETECTION ACTIVE</span><span class="live-pill ${isFault ? 'fault' : ''}">${isFault ? 'ALERT' : 'NOMINAL'}</span></div>` +
+    `<b>${(w / 1000).toFixed(2)} kW</b> right now<br>${sunPct}% unshaded sun · ${kwp.toFixed(2)} kWp` +
+    `<div class="live-grid"><div><span>BUS V</span><strong>${busV} V</strong></div><div><span>EFFICIENCY</span><strong>${effPct}%</strong></div></div>`;
   if (!$('lc-drawer').classList.contains('hidden')) {
     syncLuminousScene({ scene: S, selIds: [...sel], meta: lastReconMeta, healthMap: panelHealthMap });
   }
@@ -2302,6 +2425,11 @@ $('btn-particles').onclick = () => {
   $('btn-particles').classList.toggle('on', particlesEnabled);
   particleGroup.visible = particlesEnabled && layerMode !== 'sightline';
 };
+$('btn-labels').onclick = () => {
+  labelsEnabled = !labelsEnabled;
+  $('btn-labels').classList.toggle('on', labelsEnabled);
+  if ($('hud-labels')) $('hud-labels').style.display = (labelsEnabled && layerMode !== 'sightline') ? 'block' : 'none';
+};
 $('btn-snapshot').onclick = () => {
   renderer.render(scene3, camera);
   const a = document.createElement('a');
@@ -2384,6 +2512,7 @@ function loop() {
   updateParticles();
   orbit.target.y = clamp(orbit.target.y, -S.roof.buildingHeight + 0.5, 10);
   orbit.update(); renderer.render(scene3, camera);
+  update3DLabels();
 }
 
 /* ------------------------------------------------------------------ boot */

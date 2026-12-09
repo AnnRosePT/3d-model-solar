@@ -6,7 +6,7 @@
 <title>SolarTwin — Interactive Rooftop Solar Digital Twin</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=11">
 <script type="importmap">
 { "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/" } }
 </script>
@@ -190,6 +190,7 @@
   <img id="ar-photo" alt="">
   <canvas id="c"></canvas>
   <div id="ar-reticle"></div>
+  <div id="hud-labels" class="hud-labels"></div>
 
   <!-- Live Output Badge -->
   <div id="live"></div>
@@ -257,8 +258,16 @@
       <button data-layer="depth" id="btn-depth-view" class="hidden" title="Switch to sculpted 3D relief model of your exact photo">🧊 3D Photo Model</button>
       <button data-layer="sightline" title="Align 3D model over your photo or camera">📸 Street Sightline Preview</button>
       <button id="btn-particles" class="on" title="Toggle sunbeam dust and solar energy particles">✨ Particles</button>
+      <button id="btn-labels" class="on" title="Toggle floating 3D callout labels">🏷️ 3D Labels</button>
       <button id="btn-snapshot" title="Download PNG image of current 3D view">📷 Snapshot</button>
       <span id="sun-info" class="sun-chip"></span>
+    </div>
+
+    <div id="stage-legend" class="stage-legend">
+      <span><i class="dot ok"></i>Healthy</span>
+      <span><i class="dot warn"></i>Shaded</span>
+      <span><i class="dot fault"></i>Fault</span>
+      <span><i class="dot edge"></i>ESP32 · Edge Active</span>
     </div>
 
     <div id="copilot" class="copilot">
@@ -404,6 +413,6 @@
     <div id="lc-irr-grid" class="lc-irr-grid"></div>
   </div>
 </aside>
-<script type="module" src="app.js?v=10"></script>
+<script type="module" src="app.js?v=11"></script>
 </body>
 </html>
