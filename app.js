@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
-import { getLastLuminousTelemetry, initLuminousPanel, setSunElevationFrom3D, setUploadedPhotoPVFromUrl, syncLuminousScene } from './luminous_panel.js?v=2';
+import { getLastLuminousTelemetry, initLuminousPanel, setLuminousScenario, setSunElevationFrom3D, setUploadedPhotoPVFromUrl, syncLuminousScene, triggerLuminousMitigation } from './luminous_panel.js?v=3';
 let lastReconMeta = null;
 let lcDrivingSun = false;
 
@@ -2156,24 +2156,67 @@ let backendInfo = { ok: false, geminiConfigured: false };
 async function applyPrompt() {
   const text = $('prompt').value.trim(); if (!text) return;
   snapshot();
+  const badge = $('copilot-source-badge');
   try {
-    if (/optimi[sz]e/i.test(text)) { await optimize(); return; }
-    if (backendInfo.geminiConfigured || $('gemini-key').value.trim()) {
-      setStatus('Copilot is applying your request…');
-      const ctx = { roof: S.roof, obstacles: S.obstacles, trees: S.trees, panels: S.panels, selectedPanelIds: [...sel], latitude: nz($('lat').value, 8.5) };
-      const res = await fetch('/api/prompt', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ instruction: text, scene: ctx, gemini_key: $('gemini-key').value.trim() })
-      });
-      if (!res.ok) throw new Error('API ' + res.status + ': ' + (await res.text()).slice(0, 220));
-      const j = await res.json();
-      S = normalizeScene({ ...S, ...j }, S);
-      rebuild(); setStatus(j.message || 'Done.', 'ok');
-    } else {
-      const msg = await localCommand(text);
-      if (msg) { rebuild(); setStatus(msg, 'ok'); } else setStatus('Try "add 4 panels", "tilt 15", or "optimize".', 'err');
+    setStatus('Copilot is applying your request…');
+    const ctx = { roof: S.roof, obstacles: S.obstacles, trees: S.trees, panels: S.panels, selectedPanelIds: [...sel], latitude: nz($('lat').value, 8.5) };
+    const res = await fetch('/api/prompt', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ instruction: text, scene: ctx, gemini_key: $('gemini-key').value.trim() })
+    });
+    if (!res.ok) throw new Error('API ' + res.status + ': ' + (await res.text()).slice(0, 220));
+    const j = await res.json();
+    if (badge) badge.classList.toggle('hidden', j.source !== 'offline-fallback');
+
+    if (j.action === 'view') {
+      const vc = j.viewCommand || j.view;
+      if (vc === 'indoor') {
+        envAssets = { textures: {}, depthMeshes: [] };
+        S = makePreset('indoor'); sel.clear(); selObject = null; panelHealthMap.clear();
+        loadLocation(); rebuild(); rebuildDepthMeshes(); setLayerMode('arch'); frameCamera('iso');
+        setLuminousScenario('healthy');
+      } else if (vc === 'outdoor') {
+        envAssets = { textures: {}, depthMeshes: [] };
+        S = makePreset('terrace'); sel.clear(); selObject = null; panelHealthMap.clear();
+        loadLocation(); rebuild(); rebuildDepthMeshes(); setLayerMode('arch'); updateSun(); frameCamera('iso');
+        setLuminousScenario('healthy');
+      } else if (vc === 'street') {
+        setLayerMode('sightline');
+      } else if (vc === 'reset') {
+        setLayerMode('arch'); frameCamera('reset');
+      }
+      syncLuminousScene({ scene: S, selIds: [...sel], meta: lastReconMeta, healthMap: panelHealthMap });
+      setStatus(j.message || 'View updated.', 'ok');
+      return;
     }
-  } catch (e) { setStatus(String(e.message || e), 'err'); }
+
+    if (j.panels || j.trees || j.obstacles || j.roof) {
+      S = normalizeScene({ ...S, ...j }, S);
+      rebuild();
+    }
+    if (j.action === 'scenario' && j.scenarioId) {
+      setLuminousScenario(j.scenarioId);
+      runLive();
+    } else if (j.action === 'mitigate') {
+      triggerLuminousMitigation();
+      if (/optimi[sz]e/i.test(text) && S.panels.length) await optimize();
+    } else if (j.action === 'reset') {
+      setLuminousScenario('healthy');
+      runLive();
+    } else if (/optimi[sz]e/i.test(text) && j.source === 'offline-fallback') {
+      await optimize();
+    }
+    syncLuminousScene({ scene: S, selIds: [...sel], meta: lastReconMeta, healthMap: panelHealthMap });
+    setStatus(j.message || 'Done.', 'ok');
+  } catch (e) {
+    const msg = await localCommand(text);
+    if (msg) {
+      if (badge) badge.classList.remove('hidden');
+      rebuild(); setStatus(msg, 'ok');
+    } else {
+      setStatus(String(e.message || e), 'err');
+    }
+  }
 }
 
 /* ------------------------------------------------------ photo → 3D */
@@ -2381,8 +2424,29 @@ $('btn-demo').onclick = () => { snapshot(); envAssets = { textures: {}, depthMes
 document.querySelectorAll('[data-preset]').forEach(b => b.onclick = () => {
   snapshot(); envAssets = { textures: {}, depthMeshes: [] };
   S = makePreset(b.dataset.preset); sel.clear(); selObject = null; panelHealthMap.clear();
-  loadLocation(); rebuild(); rebuildDepthMeshes(); frameCamera('iso');
+  loadLocation(); rebuild(); rebuildDepthMeshes(); setLayerMode('arch'); updateSun(); frameCamera('iso');
   setStatus(`Loaded "${S.name}" preset with ${S.panels.length} panels.`, 'ok');
+  goStep(2);
+});
+document.querySelectorAll('[data-demo-preset]').forEach(b => b.onclick = () => {
+  const kind = b.dataset.demoPreset;
+  snapshot(); envAssets = { textures: {}, depthMeshes: [] }; sel.clear(); selObject = null; panelHealthMap.clear();
+  let scen = 'healthy';
+  if (kind === 'rooftop_shade') {
+    S = makePreset('terrace');
+    scen = 'single_shade';
+  } else if (kind === 'outdoor_house') {
+    S = makePreset('sloped');
+    scen = 'healthy';
+  } else {
+    S = makePreset('indoor');
+    scen = 'healthy';
+  }
+  loadLocation(); rebuild(); rebuildDepthMeshes();
+  setLayerMode('arch'); updateSun(); frameCamera('iso');
+  setLuminousScenario(scen);
+  syncLuminousScene({ scene: S, selIds: [...sel], meta: lastReconMeta, healthMap: panelHealthMap });
+  setStatus(`Demo preset loaded: ${S.name} (${scen === 'single_shade' ? 'Partial Shade' : 'Baseline'}).`, 'ok');
   goStep(2);
 });
 
