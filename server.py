@@ -4,11 +4,21 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
+import asyncio
 from contextlib import asynccontextmanager
 import json
+import re
 import threading
+import time
 from pathlib import Path
-from typing import List
+from typing import Any, List
+
+try:
+    import serial  # type: ignore
+    import serial.tools.list_ports as serial_list_ports  # type: ignore
+except ImportError:
+    serial = None
+    serial_list_ports = None
 
 import uvicorn
 from dotenv import load_dotenv
@@ -23,9 +33,67 @@ from reconstructor import load_models, models_ready, reconstruct_house_scene
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
+_hil_lock = threading.Lock()
+_hil_state: dict[str, Any] = {
+    "port": None,
+    "sample": None,
+    "updatedAt": 0.0,
+}
+
+
+def _parse_serial_line(line: str) -> dict[str, float] | None:
+    """Parse a JSON telemetry line from ESP32/Arduino USB serial."""
+    try:
+        raw = json.loads(line.strip())
+        if not isinstance(raw, dict):
+            return None
+        v = float(raw.get("v", 0.0))
+        i = float(raw.get("i", 0.0))
+        irr = float(raw.get("irradiance", 1000.0))
+        temp = float(raw.get("temp", 25.0))
+        return {"v": round(v, 2), "i": round(i, 2), "p": round(v * i, 2), "irradiance": round(irr, 1), "temp": round(temp, 1)}
+    except Exception:
+        return None
+
+
+def _hil_serial_loop() -> None:
+    """Non-blocking background reader that streams live USB serial telemetry when attached."""
+    if serial is None or serial_list_ports is None:
+        return
+    while True:
+        try:
+            ports = [
+                p.device
+                for p in serial_list_ports.comports()
+                if any(tag in (p.description or "").upper() for tag in ("USB", "UART", "CP210", "CH340", "ESP32", "ARDUINO", "ACM"))
+            ]
+            if not ports:
+                with _hil_lock:
+                    _hil_state["port"] = None
+                time.sleep(3.0)
+                continue
+            with serial.Serial(ports[0], 115200, timeout=0.6) as ser:
+                with _hil_lock:
+                    _hil_state["port"] = ports[0]
+                while True:
+                    raw_line = ser.readline().decode("utf-8", errors="ignore")
+                    if not raw_line:
+                        break
+                    parsed = _parse_serial_line(raw_line)
+                    if parsed:
+                        with _hil_lock:
+                            _hil_state["sample"] = parsed
+                            _hil_state["updatedAt"] = time.time()
+        except Exception:
+            with _hil_lock:
+                _hil_state["port"] = None
+            time.sleep(3.0)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     threading.Thread(target=load_models, daemon=True).start()
+    threading.Thread(target=_hil_serial_loop, daemon=True).start()
     yield
 
 
@@ -151,19 +219,110 @@ async def reconstruct_endpoint(
         raise HTTPException(status_code=500, detail=f"Reconstruction failed: {exc}") from exc
 
 
+def _offline_prompt_intent(instruction: str, scene_ctx: dict[str, Any]) -> dict[str, Any]:
+    """Deterministic rule-based Copilot intent parser for offline / rate-limited conference demos."""
+    low = instruction.lower().strip()
+    panels = list(scene_ctx.get("panels") or [])
+    trees = list(scene_ctx.get("trees") or [])
+
+    if "reset view" in low or "home view" in low:
+        return {"source": "offline-fallback", "action": "view", "viewCommand": "reset", "message": "Offline Copilot: Reset 3D camera view."}
+    if "indoor" in low or "room" in low or "hall" in low:
+        return {"source": "offline-fallback", "action": "view", "viewCommand": "indoor", "message": "Offline Copilot: Switched to Indoor Lab Testbed."}
+    if "street" in low or "sightline" in low:
+        return {"source": "offline-fallback", "action": "view", "viewCommand": "street", "message": "Offline Copilot: Opened Street Sightline Preview."}
+    if "outdoor" in low or "rooftop" in low or "house" in low:
+        return {"source": "offline-fallback", "action": "view", "viewCommand": "outdoor", "message": "Offline Copilot: Switched to Outdoor Rooftop Array."}
+
+    if any(k in low for k in ("mitigat", "optimi", "bypass", "fix", "clean", "wipe")):
+        return {"source": "offline-fallback", "action": "mitigate", "message": "Offline Copilot: Executing automated mitigation & GMPPT recovery."}
+    if any(k in low for k in ("shade", "cloud", "block", "soil", "shadow")):
+        scen = "clouds" if "cloud" in low else ("shaded_string" if "string" in low or "vegetation" in low else "single_shade")
+        return {"source": "offline-fallback", "action": "scenario", "scenarioId": scen, "message": f"Offline Copilot: Applied shading scenario ({scen})."}
+    if any(k in low for k in ("reset", "clear", "normal", "healthy", "restore")):
+        return {"source": "offline-fallback", "action": "reset", "scenarioId": "healthy", "message": "Offline Copilot: Restored nominal 1000 W/m² baseline."}
+
+    changed: list[str] = []
+    if m := re.search(r"tilt[^0-9]{0,12}(\d+(?:\.\d+)?)", low):
+        val = max(0.0, min(85.0, float(m.group(1))))
+        for p in panels:
+            p["tilt"] = val
+        changed.append(f"tilt {val:g}°")
+    if m := re.search(r"azimuth[^0-9]{0,12}(\d+(?:\.\d+)?)", low):
+        val = float(m.group(1)) % 360.0
+        for p in panels:
+            p["azimuth"] = val
+        changed.append(f"azimuth {val:g}°")
+    if m := re.search(r"add\s+(\d+)\s+panel", low):
+        n_add = max(1, min(12, int(m.group(1))))
+        rw = float((scene_ctx.get("roof") or {}).get("width", 10.0))
+        for k in range(n_add):
+            panels.append({
+                "id": f"p{len(panels) + 1}",
+                "x": round(-rw * 0.32 + (len(panels) % 5) * 1.3, 2),
+                "z": round(-2.0 if "north" in low else 1.5, 2),
+                "width": 1.13,
+                "length": 1.95,
+                "tilt": 18,
+                "azimuth": 180,
+                "wattage": 450,
+            })
+        changed.append(f"added {n_add} panel(s)")
+    if trees and any(k in low for k in ("tree", "palm", "taller")):
+        delta = 2.0
+        if m := re.search(r"(\d+(?:\.\d+)?)\s*m", low):
+            delta = float(m.group(1))
+        for t in trees:
+            t["height"] = round(float(t.get("height", 8.0)) + delta, 2)
+        changed.append(f"trees +{delta:g}m")
+
+    if changed:
+        return {"source": "offline-fallback", "action": "edit", "panels": panels, "trees": trees, "message": "Offline Copilot: " + ", ".join(changed) + "."}
+    return {"source": "offline-fallback", "message": "Offline Copilot active: try 'shade', 'mitigate', 'reset', 'indoor', 'outdoor', 'tilt 20', or 'add 4 panels'."}
+
+
+@app.get("/api/telemetry")
+def telemetry_endpoint() -> dict[str, Any]:
+    """Return live ESP32/Arduino USB serial telemetry when connected, or clean physics-sim status."""
+    with _hil_lock:
+        sample = _hil_state.get("sample")
+        updated_at = float(_hil_state.get("updatedAt") or 0.0)
+        port = _hil_state.get("port")
+    is_live = bool(sample and (time.time() - updated_at) < 10.0)
+    if is_live and isinstance(sample, dict):
+        return {"hilMode": "live-serial", "connected": True, "port": port, **sample}
+    return {
+        "hilMode": "physics-sim",
+        "connected": False,
+        "port": None,
+        "v": 93.14,
+        "i": 4.34,
+        "p": 403.97,
+        "irradiance": 1000,
+        "temp": 25.0,
+        "status": "Physics simulation active (no USB serial device attached)",
+    }
+
+
 @app.post("/api/prompt")
 async def prompt_endpoint(body: dict = Body(...)) -> JSONResponse:
     instruction = str(body.get("instruction", "")).strip()
     if not instruction:
         raise HTTPException(status_code=400, detail="Missing instruction")
+    scene_ctx = body.get("scene", {}) if isinstance(body.get("scene"), dict) else {}
     key, model = _gemini_creds(str(body.get("gemini_key", "")), str(body.get("gemini_model", "")))
     if not key:
-        raise HTTPException(status_code=400, detail="Gemini API key not configured")
+        return JSONResponse(_offline_prompt_intent(instruction, scene_ctx))
     try:
-        out = edit_scene_with_gemini(instruction=instruction, scene_ctx=body.get("scene", {}), api_key=key, model=model)
+        out = await asyncio.wait_for(
+            asyncio.to_thread(edit_scene_with_gemini, instruction=instruction, scene_ctx=scene_ctx, api_key=key, model=model),
+            timeout=6.0,
+        )
+        if isinstance(out, dict):
+            out.setdefault("source", "gemini")
         return JSONResponse(out)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Gemini prompt edit failed: {exc}") from exc
+    except Exception:
+        return JSONResponse(_offline_prompt_intent(instruction, scene_ctx))
 
 
 @app.get("/digital-twin")
