@@ -67,12 +67,55 @@ def test_no_cache_headers_on_static_assets() -> None:
         assert "no-store" in res.headers.get("cache-control", "")
 
 
-def test_prompt_missing_key_returns_400(monkeypatch) -> None:
+def test_prompt_missing_key_falls_back_offline(monkeypatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     client = TestClient(server.app)
-    res = client.post("/api/prompt", json={"instruction": "add 2 panels", "scene": {}, "gemini_key": ""})
-    assert res.status_code == 400
-    assert "API key" in res.json()["detail"]
+    res = client.post("/api/prompt", json={"instruction": "add 2 panels", "scene": {"panels": []}, "gemini_key": ""})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["source"] == "offline-fallback"
+    assert body["action"] == "edit"
+    assert len(body["panels"]) == 2
+
+
+def test_prompt_simulated_gemini_error_fallback(monkeypatch) -> None:
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    monkeypatch.setattr(server, "edit_scene_with_gemini", _boom)
+    client = TestClient(server.app)
+
+    r1 = client.post("/api/prompt", json={"instruction": "simulate cloud shade on panel", "scene": {}, "gemini_key": "fake-key"})
+    assert r1.status_code == 200
+    assert r1.json()["source"] == "offline-fallback"
+    assert r1.json()["action"] == "scenario"
+
+    r2 = client.post("/api/prompt", json={"instruction": "mitigate and optimize array", "scene": {}, "gemini_key": "fake-key"})
+    assert r2.status_code == 200
+    assert r2.json()["source"] == "offline-fallback"
+    assert r2.json()["action"] == "mitigate"
+
+    r3 = client.post("/api/prompt", json={"instruction": "reset to normal", "scene": {}, "gemini_key": "fake-key"})
+    assert r3.status_code == 200
+    assert r3.json()["action"] == "reset"
+
+    r4 = client.post("/api/prompt", json={"instruction": "switch to indoor hall", "scene": {}, "gemini_key": "fake-key"})
+    assert r4.status_code == 200
+    assert r4.json()["action"] == "view"
+    assert r4.json()["viewCommand"] == "indoor"
+
+
+def test_telemetry_fallback_when_no_serial() -> None:
+    client = TestClient(server.app)
+    res = client.get("/api/telemetry")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["hilMode"] == "physics-sim"
+    assert body["connected"] is False
+    assert isinstance(body["v"], (int, float)) and body["v"] > 0
+    assert isinstance(body["i"], (int, float)) and body["i"] > 0
+    assert isinstance(body["p"], (int, float)) and body["p"] > 0
+    assert server._parse_serial_line('{"v": 18.4, "i": 4.2, "irradiance": 860, "temp": 34.5}')["p"] == 77.28
 
 
 def test_digital_twin_route_serves_luminous_core() -> None:
