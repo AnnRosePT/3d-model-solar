@@ -12,16 +12,16 @@ Browser + FastAPI AI digital twin: upload 1–2 photos of your house, rooftop, i
    ```bash
    cp .env.example .env
    ```
-3. Start the server and open **http://localhost:8000**:
+3. Start the server and open **http://localhost:8000** (or **http://localhost:8000/digital-twin** for the Luminous Core HIL telemetry view):
    ```bash
    python server.py
    # or run.bat (Windows) / ./run.sh (macOS, Linux)
    ```
 
-## Guided 3-Step Workflow
-1. **Build Roof / Environment** – upload 1–2 photos of any room, hall, house, rooftop, or open site, or pick a preset (*Flat Terrace*, *Sloped Tile Roof*, *Commercial Shed*, *Sunlit Indoor Hall*).
-2. **Place & Optimize** – *Auto-Fill Suggested Panels*, *Auto-Optimize Tilt & Layout*, click any panel/tree/obstacle/prop for the floating inspector card, drag panels with magnetic row/column guides, or use shortcuts (`Ctrl+Z` undo, `Delete` remove, `Escape` deselect).
-3. **Simulate & Save** – scrub time of day (with **Day / Sunset / Night**, Moon, stars, streetlights & **✨ Particles**), toggle *Summer / Monsoon / Winter*, view **🏛️ 3D Scene Twin**, **🧊 3D Photo Model**, or **📸 Street Sightline Preview**, and export JSON or a **📷 Snapshot** PNG.
+## Guided 3-Step Workflow & Demo Presets
+1. **Build Roof / Environment** – click a 1-click **Demo Preset** (*Rooftop (Shade)*, *Outdoor House*, *Indoor Lab*), pick a roof template, or upload 1–2 photos of any room, hall, house, rooftop, or open site. If an uploaded photo has dark monocrystalline or low-contrast modules, use **Use Center Region as PV Array** in the Luminous Core drawer.
+2. **Place & Optimize** – *Auto-Fill Suggested Panels*, *Auto-Optimize Tilt & Layout*, click any panel/tree/obstacle/prop for the floating inspector card, drag panels with magnetic row/column guides, or use Copilot (`shade`, `mitigate`, `reset`, `indoor`, `outdoor` work even offline via rule-based fallback).
+3. **Simulate, Telemetry & Save** – scrub time of day, monitor live Lambert W `P_act / P_exp` residuals and P-V / P-I GMPPT curves synced with `GET /api/telemetry` (**HIL: LIVE SERIAL** for ESP32/Arduino USB streams or **HIL: PHYSICS SIM**), and export JSON or a **Snapshot** PNG.
 
 ## Documentation
 - [Environment Types & 3D Viewing Modes](docs/INDOOR_AND_3D_MODES.md)
