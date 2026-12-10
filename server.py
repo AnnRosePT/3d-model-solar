@@ -370,7 +370,7 @@ def digital_twin_page() -> FileResponse:
     return FileResponse(BASE_DIR / "index.html")
 
 
-if not IS_VERCEL:
+if (BASE_DIR / "index.html").is_file():
     app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")
 
 if __name__ == "__main__":
