@@ -2265,28 +2265,56 @@ async function checkBackend() {
   try {
     const r = await fetch('/api/health'); if (!r.ok) throw new Error();
     const d = await r.json(); backendInfo = d;
-    badge.className = 'badge ok';
-    badge.textContent = d.geminiConfigured ? 'AI Ready (Gemini)' : (d.modelsLoaded ? 'Offline AI Ready' : 'AI Warming Up…');
-    if (!d.modelsLoaded) setTimeout(checkBackend, 2500);
+    if (d.geminiConfigured) {
+      badge.className = 'badge ok';
+      badge.textContent = 'AI Ready (Gemini)';
+    } else if (d.localAiAvailable === false) {
+      badge.className = 'badge warn';
+      badge.textContent = 'Add Gemini Key';
+    } else {
+      badge.className = 'badge ok';
+      badge.textContent = d.modelsLoaded ? 'Offline AI Ready' : 'AI Warming Up…';
+    }
+    if (d.localAiAvailable !== false && !d.modelsLoaded) setTimeout(checkBackend, 2500);
   } catch {
     badge.className = 'badge warn'; badge.textContent = 'Offline Mode';
   }
 }
 
+async function compressPhotoForUpload(file, maxSide = 1280, quality = 0.86) {
+  if (!file || (file.size <= 450 * 1024 && file.type === 'image/jpeg')) return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    const w = Math.max(16, Math.round(bmp.width * scale));
+    const h = Math.max(16, Math.round(bmp.height * scale));
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
+    bmp.close();
+    const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', quality));
+    if (!blob || (scale === 1 && blob.size >= file.size)) return file;
+    const base = (file.name || 'photo').replace(/\.[^.]+$/, '');
+    return new File([blob], `${base}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  }
+}
+
 async function reconstructLocalAI() {
   if (!uploadedPhotos.length) return setStatus('Upload at least one house or rooftop photo first.', 'err');
-  const fd = new FormData(), views = [];
-  uploadedPhotos.forEach(item => { fd.append('photos', item.file); views.push(item.view); });
-  fd.append('views', JSON.stringify(views));
-  fd.append('known_width', String(nz($('known-w').value, 0)));
-  fd.append('roof_hint', $('roof-hint').value);
-  fd.append('include_depth_mesh', String($('use-depth').checked));
-  fd.append('engine', $('recon-engine').value);
-  const gkey = $('gemini-key').value.trim(); if (gkey) fd.append('gemini_key', gkey);
-
   $('btn-recon').disabled = true;
-  setStatus('Building your 3D roof & surroundings from photos…');
+  setStatus('Preparing photos & building your 3D environment…');
   try {
+    const fd = new FormData(), views = [];
+    const prepared = await Promise.all(uploadedPhotos.map(item => compressPhotoForUpload(item.file)));
+    uploadedPhotos.forEach((item, idx) => { fd.append('photos', prepared[idx]); views.push(item.view); });
+    fd.append('views', JSON.stringify(views));
+    fd.append('known_width', String(nz($('known-w').value, 0)));
+    fd.append('roof_hint', $('roof-hint').value);
+    fd.append('include_depth_mesh', String($('use-depth').checked));
+    fd.append('engine', $('recon-engine').value);
+    const gkey = $('gemini-key').value.trim(); if (gkey) fd.append('gemini_key', gkey);
+
     snapshot();
     const res = await fetch('/api/reconstruct', { method: 'POST', body: fd });
     if (!res.ok) throw new Error('Server ' + res.status + ': ' + (await res.text()).slice(0, 240));

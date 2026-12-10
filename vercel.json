@@ -1,0 +1,27 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 60,
+      "includeFiles": [
+        "server.py",
+        "gemini_reconstruct.py"
+      ]
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/digital-twin",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/digital-twin/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.py"
+    }
+  ]
+}

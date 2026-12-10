@@ -614,7 +614,6 @@ def _analyze_top_rooftop(top_img: Image.Image, disp: np.ndarray, seg: np.ndarray
         if len(rys) < max(8, rbh * 0.06):
             continue
         y_a, y_b = ry0 + int(rys.min()), ry0 + int(rys.max()) + 1
-        band = prows[y_a:y_b, rx0:rx1]
         # Split tall merged bands into 2 rows if taller than ~2.6m in world units
         band_m = ((y_b - y_a) / rbh) * roof_d
         sub_n = 2 if band_m > 2.8 else 1

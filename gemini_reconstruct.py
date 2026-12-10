@@ -1,7 +1,6 @@
 import base64
 import io
 import json
-import os
 import re
 import time
 from typing import Any
@@ -122,18 +121,28 @@ def _post_gemini(model: str, api_key: str, payload: dict[str, Any], timeout: flo
     candidates = ([model] if model and model not in retired else []) + [m for m in fallbacks if m != model]
     last_err = ""
     for candidate in candidates:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate}:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate}:generateContent"
         try:
-            resp = httpx.post(url, json=payload, timeout=timeout)
+            resp = httpx.post(url, json=payload, timeout=timeout, headers={"x-goog-api-key": api_key})
             if resp.status_code == 200:
                 return resp.json(), candidate
-            last_err = f"Gemini API {resp.status_code}: {resp.text[:350]}"
+            last_err = f"Gemini API {resp.status_code}: {resp.text[:350]}".replace(api_key, "***")
             if resp.status_code not in (404, 429, 503):
                 break
             time.sleep(1.0)
         except httpx.TimeoutException as exc:
-            last_err = f"Gemini timeout on {candidate}: {exc}"
+            last_err = f"Gemini timeout on {candidate}: {exc}".replace(api_key, "***")
+        except httpx.HTTPError as exc:
+            last_err = f"Gemini network error on {candidate}: {exc}".replace(api_key, "***")
     raise RuntimeError(last_err or "Gemini request failed")
+
+
+def _num(v: Any, default: float = 0.0) -> float:
+    try:
+        f = float(v)
+        return f if f == f and abs(f) != float("inf") else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _clean_cables(raw_cables: Any) -> list[dict[str, Any]]:
@@ -147,7 +156,7 @@ def _clean_cables(raw_cables: Any) -> list[dict[str, Any]]:
         pts = cb.get("points")
         if not isinstance(pts, list) or len(pts) < 2:
             continue
-        valid_pts = [[float(p[0]), float(p[1]), float(p[2])] for p in pts if isinstance(p, (list, tuple)) and len(p) >= 3]
+        valid_pts = [[_num(p[0]), _num(p[1]), _num(p[2])] for p in pts if isinstance(p, (list, tuple)) and len(p) >= 3]
         if len(valid_pts) >= 2:
             cleaned.append({"points": valid_pts, "color": str(cb.get("color") or "#18181b")})
     return cleaned

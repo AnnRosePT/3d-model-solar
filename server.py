@@ -20,18 +20,40 @@ except ImportError:
     serial = None
     serial_list_ports = None
 
-import uvicorn
-from dotenv import load_dotenv
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from gemini_reconstruct import _encode_image_part, edit_scene_with_gemini, reconstruct_with_gemini
-from reconstructor import load_models, models_ready, reconstruct_house_scene
+
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+try:
+    if IS_VERCEL:
+        raise ImportError("Local ML models disabled in Vercel serverless runtime")
+    from reconstructor import load_models, models_ready, reconstruct_house_scene
+
+    LOCAL_AI_AVAILABLE = True
+except ImportError:
+    LOCAL_AI_AVAILABLE = False
+
+    def load_models() -> dict[str, Any]:
+        return {}
+
+    def models_ready() -> bool:
+        return False
+
+    def reconstruct_house_scene(*_args, **_kwargs) -> dict[str, Any]:
+        raise RuntimeError("Local offline AI models are not installed in this environment.")
 
 BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
+if (BASE_DIR / ".env").is_file():
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(BASE_DIR / ".env")
+    except ImportError:
+        pass
 
 _hil_lock = threading.Lock()
 _hil_state: dict[str, Any] = {
@@ -92,12 +114,16 @@ def _hil_serial_loop() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    threading.Thread(target=load_models, daemon=True).start()
-    threading.Thread(target=_hil_serial_loop, daemon=True).start()
+    if LOCAL_AI_AVAILABLE:
+        threading.Thread(target=load_models, daemon=True).start()
+        threading.Thread(target=_hil_serial_loop, daemon=True).start()
     yield
 
 
-app = FastAPI(title="SolarTwin 3D Reconstruction Server", lifespan=_lifespan)
+app = FastAPI(
+    title="SolarTwin 3D Reconstruction Server",
+    lifespan=_lifespan if LOCAL_AI_AVAILABLE else None,
+)
 
 
 @app.middleware("http")
@@ -116,6 +142,11 @@ app.add_middleware(
 )
 
 
+def _scrub(text: str) -> str:
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    return text.replace(key, "***") if key else text
+
+
 def _gemini_creds(override_key: str = "", override_model: str = "") -> tuple[str, str]:
     key = (override_key or os.environ.get("GEMINI_API_KEY", "")).strip()
     model = (override_model or os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")).strip()
@@ -128,6 +159,7 @@ def health() -> dict:
     return {
         "ok": True,
         "modelsLoaded": models_ready(),
+        "localAiAvailable": LOCAL_AI_AVAILABLE,
         "geminiConfigured": bool(key),
         "geminiModel": model if key else None,
         "device": "cpu",
@@ -199,13 +231,19 @@ async def reconstruct_endpoint(
             )
             front_part = _encode_image_part(uploads[0][1], max_side=768)
             result.setdefault("textures", {})["front"] = f"data:{front_part['inlineData']['mimeType']};base64,{front_part['inlineData']['data']}"
-            if include_depth_mesh:
+            if include_depth_mesh and LOCAL_AI_AVAILABLE:
                 local_res = reconstruct_house_scene(uploads=uploads[:1], known_width=known_width, roof_hint=roof_hint, include_depth_mesh=True)
                 result["depthMeshes"] = local_res.get("depthMeshes", [])
             return JSONResponse(result)
         except Exception as exc:
-            if engine == "gemini":
-                raise HTTPException(status_code=500, detail=f"Gemini reconstruction failed: {exc}") from exc
+            if engine == "gemini" or not LOCAL_AI_AVAILABLE:
+                raise HTTPException(status_code=500, detail=f"Gemini reconstruction failed: {_scrub(str(exc))}") from exc
+
+    if not LOCAL_AI_AVAILABLE:
+        raise HTTPException(
+            status_code=400,
+            detail="Gemini API key is required in cloud deployment. Set GEMINI_API_KEY in Vercel Environment Variables or enter a key under Advanced / Developer.",
+        )
 
     try:
         result = reconstruct_house_scene(
@@ -332,8 +370,11 @@ def digital_twin_page() -> FileResponse:
     return FileResponse(BASE_DIR / "index.html")
 
 
-app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")
+if not IS_VERCEL:
+    app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")
 
 if __name__ == "__main__":
+    import uvicorn
+
     port = int(os.environ.get("PORT", "8000"))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")

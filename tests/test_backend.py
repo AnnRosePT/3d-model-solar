@@ -18,6 +18,39 @@ def test_health_endpoint() -> None:
     assert data["ok"] is True
     assert "geminiConfigured" in data
     assert "modelsLoaded" in data
+    assert "localAiAvailable" in data
+
+
+def test_vercel_entrypoint_and_cloud_fallback(monkeypatch) -> None:
+    from api.index import app as vercel_app
+
+    assert vercel_app is server.app
+    monkeypatch.setattr(server, "LOCAL_AI_AVAILABLE", False)
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    client = TestClient(vercel_app)
+    assert client.get("/api/health").json()["localAiAvailable"] is False
+    res = client.post(
+        "/api/reconstruct",
+        files=[("photos", ("room.jpg", b"fakejpeg", "image/jpeg"))],
+    )
+    assert res.status_code == 400
+    assert "GEMINI_API_KEY" in res.json()["detail"]
+
+
+def test_vercel_env_import_without_local_models(monkeypatch) -> None:
+    import importlib
+
+    monkeypatch.setenv("VERCEL", "1")
+    reloaded = importlib.reload(server)
+    try:
+        assert reloaded.IS_VERCEL is True
+        assert reloaded.LOCAL_AI_AVAILABLE is False
+        client = TestClient(reloaded.app)
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/telemetry").status_code == 200
+    finally:
+        monkeypatch.delenv("VERCEL", raising=False)
+        importlib.reload(server)
 
 
 def test_reconstruct_requires_files() -> None:
