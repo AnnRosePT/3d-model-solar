@@ -4,10 +4,7 @@
   "functions": {
     "api/index.py": {
       "maxDuration": 60,
-      "includeFiles": [
-        "server.py",
-        "gemini_reconstruct.py"
-      ]
+      "includeFiles": "{server.py,gemini_reconstruct.py}"
     }
   },
   "rewrites": [
