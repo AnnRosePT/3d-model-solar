@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import traceback
@@ -10,27 +11,31 @@ for candidate in (Path(__file__).resolve().parent.parent, Path.cwd()):
 
 try:
     from server import app  # noqa: E402, F401
-except Exception as exc:  # pragma: no cover - surfaced only if cloud startup fails
-    from fastapi import FastAPI
-    from fastapi.responses import JSONResponse
-
+except BaseException as exc:  # pragma: no cover - surfaced only if cloud startup fails
     _startup_error = f"{type(exc).__name__}: {exc}"
     _startup_trace = traceback.format_exc()
     _cwd_files = sorted(os.listdir(".")) if os.path.isdir(".") else []
     print("SOLARTWIN STARTUP ERROR:", _startup_trace, file=sys.stderr)
 
-    app = FastAPI(title="SolarTwin Startup Diagnostic")
-
-    @app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
-    def _startup_failed(full_path: str = "") -> JSONResponse:
-        return JSONResponse(
-            status_code=500,
-            content={
+    async def app(scope, receive, send):  # type: ignore[misc]
+        if scope.get("type") != "http":
+            return
+        body = json.dumps(
+            {
                 "ok": False,
                 "error": _startup_error,
-                "path": full_path,
+                "path": scope.get("path", ""),
                 "cwd": os.getcwd(),
-                "files": _cwd_files,
-                "traceback": _startup_trace[-1200:],
-            },
+                "files": _cwd_files[:50],
+                "sysPath": sys.path[:8],
+                "traceback": _startup_trace[-1500:],
+            }
+        ).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 500,
+                "headers": [(b"content-type", b"application/json")],
+            }
         )
+        await send({"type": "http.response.body", "body": body})
