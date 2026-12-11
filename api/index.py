@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import traceback
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 for candidate in (Path(__file__).resolve().parent.parent, Path.cwd()):
@@ -17,25 +18,27 @@ except BaseException as exc:  # pragma: no cover - surfaced only if cloud startu
     _cwd_files = sorted(os.listdir(".")) if os.path.isdir(".") else []
     print("SOLARTWIN STARTUP ERROR:", _startup_trace, file=sys.stderr)
 
-    async def app(scope, receive, send):  # type: ignore[misc]
-        if scope.get("type") != "http":
-            return
-        body = json.dumps(
-            {
-                "ok": False,
-                "error": _startup_error,
-                "path": scope.get("path", ""),
-                "cwd": os.getcwd(),
-                "files": _cwd_files[:50],
-                "sysPath": sys.path[:8],
-                "traceback": _startup_trace[-1500:],
-            }
-        ).encode("utf-8")
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 500,
-                "headers": [(b"content-type", b"application/json")],
-            }
-        )
-        await send({"type": "http.response.body", "body": body})
+    class handler(BaseHTTPRequestHandler):  # noqa: N801
+        def _send_diag(self) -> None:
+            payload = json.dumps(
+                {
+                    "ok": False,
+                    "error": _startup_error,
+                    "path": self.path,
+                    "cwd": os.getcwd(),
+                    "files": _cwd_files[:50],
+                    "sysPath": sys.path[:8],
+                    "traceback": _startup_trace[-1500:],
+                }
+            ).encode("utf-8")
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._send_diag()
+
+        def do_POST(self) -> None:  # noqa: N802
+            self._send_diag()
