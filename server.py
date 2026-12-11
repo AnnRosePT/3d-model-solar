@@ -1,59 +1,127 @@
+import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
+from pathlib import Path
+import re
 import sys
+import threading
+import time
 import traceback
+from typing import Any, List
 
-try:
-    import os
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
-    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-    import asyncio
-    from contextlib import asynccontextmanager
-    import json
-    import re
-    import threading
-    import time
-    from pathlib import Path
-    from typing import Any, List
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+LOCAL_AI_AVAILABLE = False
 
+
+def load_models() -> dict[str, Any]:
+    return {}
+
+
+def models_ready() -> bool:
+    return False
+
+
+def reconstruct_house_scene(*_args, **_kwargs) -> dict[str, Any]:
+    raise RuntimeError("Local offline AI models are not installed in this environment.")
+
+
+_hil_lock = threading.Lock()
+_hil_state: dict[str, Any] = {
+    "port": None,
+    "sample": None,
+    "updatedAt": 0.0,
+}
+
+
+def _parse_serial_line(line: str) -> dict[str, float] | None:
+    """Parse a JSON telemetry line from ESP32/Arduino USB serial."""
+    try:
+        raw = json.loads(line.strip())
+        if not isinstance(raw, dict):
+            return None
+        v = float(raw.get("v", 0.0))
+        i = float(raw.get("i", 0.0))
+        irr = float(raw.get("irradiance", 1000.0))
+        temp = float(raw.get("temp", 25.0))
+        return {"v": round(v, 2), "i": round(i, 2), "p": round(v * i, 2), "irradiance": round(irr, 1), "temp": round(temp, 1)}
+    except Exception:
+        return None
+
+
+def _hil_serial_loop() -> None:
+    """Non-blocking background reader that streams live USB serial telemetry when attached."""
     try:
         import serial  # type: ignore
         import serial.tools.list_ports as serial_list_ports  # type: ignore
     except ImportError:
-        serial = None
-        serial_list_ports = None
+        return
+    while True:
+        try:
+            ports = [
+                p.device
+                for p in serial_list_ports.comports()
+                if any(tag in (p.description or "").upper() for tag in ("USB", "UART", "CP210", "CH340", "ESP32", "ARDUINO", "ACM"))
+            ]
+            if not ports:
+                with _hil_lock:
+                    _hil_state["port"] = None
+                time.sleep(3.0)
+                continue
+            with serial.Serial(ports[0], 115200, timeout=0.6) as ser:
+                with _hil_lock:
+                    _hil_state["port"] = ports[0]
+                while True:
+                    raw_line = ser.readline().decode("utf-8", errors="ignore")
+                    if not raw_line:
+                        break
+                    parsed = _parse_serial_line(raw_line)
+                    if parsed:
+                        with _hil_lock:
+                            _hil_state["sample"] = parsed
+                            _hil_state["updatedAt"] = time.time()
+        except Exception:
+            with _hil_lock:
+                _hil_state["port"] = None
+            time.sleep(3.0)
 
-    from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-    from fastapi.middleware.cors import CORSMiddleware
-    from fastapi.responses import FileResponse, JSONResponse
-    from fastapi.staticfiles import StaticFiles
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    if LOCAL_AI_AVAILABLE:
+        threading.Thread(target=load_models, daemon=True).start()
+        threading.Thread(target=_hil_serial_loop, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="SolarTwin 3D Reconstruction Server", lifespan=_lifespan)
+
+try:
     from gemini_reconstruct import _encode_image_part, edit_scene_with_gemini, reconstruct_with_gemini
 
-    IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
-    try:
-        if IS_VERCEL:
-            raise ImportError("Local ML models disabled in Vercel serverless runtime")
-        from reconstructor import load_models, models_ready, reconstruct_house_scene
+    if not IS_VERCEL:
+        try:
+            from reconstructor import load_models as _load_models
+            from reconstructor import models_ready as _models_ready
+            from reconstructor import reconstruct_house_scene as _reconstruct_house_scene
 
-        LOCAL_AI_AVAILABLE = True
-    except ImportError:
-        LOCAL_AI_AVAILABLE = False
+            load_models = _load_models
+            models_ready = _models_ready
+            reconstruct_house_scene = _reconstruct_house_scene
+            LOCAL_AI_AVAILABLE = True
+        except ImportError:
+            LOCAL_AI_AVAILABLE = False
 
-        def load_models() -> dict[str, Any]:
-            return {}
-
-        def models_ready() -> bool:
-            return False
-
-        def reconstruct_house_scene(*_args, **_kwargs) -> dict[str, Any]:
-            raise RuntimeError("Local offline AI models are not installed in this environment.")
-
-    _HERE = Path(__file__).resolve()
-    BASE_DIR = _HERE.parent.parent if _HERE.parent.name == "api" else _HERE.parent
+    BASE_DIR = Path(__file__).resolve().parent
     if (BASE_DIR / ".env").is_file():
         try:
             from dotenv import load_dotenv
@@ -61,77 +129,6 @@ try:
             load_dotenv(BASE_DIR / ".env")
         except ImportError:
             pass
-
-    _hil_lock = threading.Lock()
-    _hil_state: dict[str, Any] = {
-        "port": None,
-        "sample": None,
-        "updatedAt": 0.0,
-    }
-
-
-    def _parse_serial_line(line: str) -> dict[str, float] | None:
-        """Parse a JSON telemetry line from ESP32/Arduino USB serial."""
-        try:
-            raw = json.loads(line.strip())
-            if not isinstance(raw, dict):
-                return None
-            v = float(raw.get("v", 0.0))
-            i = float(raw.get("i", 0.0))
-            irr = float(raw.get("irradiance", 1000.0))
-            temp = float(raw.get("temp", 25.0))
-            return {"v": round(v, 2), "i": round(i, 2), "p": round(v * i, 2), "irradiance": round(irr, 1), "temp": round(temp, 1)}
-        except Exception:
-            return None
-
-
-    def _hil_serial_loop() -> None:
-        """Non-blocking background reader that streams live USB serial telemetry when attached."""
-        if serial is None or serial_list_ports is None:
-            return
-        while True:
-            try:
-                ports = [
-                    p.device
-                    for p in serial_list_ports.comports()
-                    if any(tag in (p.description or "").upper() for tag in ("USB", "UART", "CP210", "CH340", "ESP32", "ARDUINO", "ACM"))
-                ]
-                if not ports:
-                    with _hil_lock:
-                        _hil_state["port"] = None
-                    time.sleep(3.0)
-                    continue
-                with serial.Serial(ports[0], 115200, timeout=0.6) as ser:
-                    with _hil_lock:
-                        _hil_state["port"] = ports[0]
-                    while True:
-                        raw_line = ser.readline().decode("utf-8", errors="ignore")
-                        if not raw_line:
-                            break
-                        parsed = _parse_serial_line(raw_line)
-                        if parsed:
-                            with _hil_lock:
-                                _hil_state["sample"] = parsed
-                                _hil_state["updatedAt"] = time.time()
-            except Exception:
-                with _hil_lock:
-                    _hil_state["port"] = None
-                time.sleep(3.0)
-
-
-    @asynccontextmanager
-    async def _lifespan(_app: FastAPI):
-        if LOCAL_AI_AVAILABLE:
-            threading.Thread(target=load_models, daemon=True).start()
-            threading.Thread(target=_hil_serial_loop, daemon=True).start()
-        yield
-
-
-    app = FastAPI(
-        title="SolarTwin 3D Reconstruction Server",
-        lifespan=_lifespan if LOCAL_AI_AVAILABLE else None,
-    )
-
 
     @app.middleware("http")
     async def add_no_cache_headers(request: Request, call_next):
@@ -142,7 +139,6 @@ try:
             response.headers["Pragma"] = "no-cache"
         return response
 
-
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -150,17 +146,14 @@ try:
         allow_headers=["*"],
     )
 
-
     def _scrub(text: str) -> str:
         key = os.environ.get("GEMINI_API_KEY", "").strip()
         return text.replace(key, "***") if key else text
-
 
     def _gemini_creds(override_key: str = "", override_model: str = "") -> tuple[str, str]:
         key = (override_key or os.environ.get("GEMINI_API_KEY", "")).strip()
         model = (override_model or os.environ.get("GEMINI_MODEL", "gemini-3-flash-preview")).strip()
         return key, model
-
 
     @app.get("/api/health")
     def health() -> dict:
@@ -174,7 +167,6 @@ try:
             "device": "cpu",
         }
 
-
     @app.get("/api/presets")
     def list_presets() -> dict:
         """Return metadata for quick-start roof templates."""
@@ -186,7 +178,6 @@ try:
             ]
         }
 
-
     @app.get("/api/version")
     def version_info() -> dict:
         """Return application version and supported environment types."""
@@ -195,7 +186,6 @@ try:
             "version": "0.3.0",
             "environments": ["indoor_room", "rooftop", "exterior_house", "ground_field"],
         }
-
 
     @app.post("/api/reconstruct")
     async def reconstruct_endpoint(
@@ -265,7 +255,6 @@ try:
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Reconstruction failed: {exc}") from exc
 
-
     def _offline_prompt_intent(instruction: str, scene_ctx: dict[str, Any]) -> dict[str, Any]:
         """Deterministic rule-based Copilot intent parser for offline / rate-limited conference demos."""
         low = instruction.lower().strip()
@@ -327,7 +316,6 @@ try:
             return {"source": "offline-fallback", "action": "edit", "panels": panels, "trees": trees, "message": "Offline Copilot: " + ", ".join(changed) + "."}
         return {"source": "offline-fallback", "message": "Offline Copilot active: try 'shade', 'mitigate', 'reset', 'indoor', 'outdoor', 'tilt 20', or 'add 4 panels'."}
 
-
     @app.get("/api/telemetry")
     def telemetry_endpoint() -> dict[str, Any]:
         """Return live ESP32/Arduino USB serial telemetry when connected, or clean physics-sim status."""
@@ -350,7 +338,6 @@ try:
             "status": "Physics simulation active (no USB serial device attached)",
         }
 
-
     @app.post("/api/prompt")
     async def prompt_endpoint(body: dict = Body(...)) -> JSONResponse:
         instruction = str(body.get("instruction", "")).strip()
@@ -371,38 +358,38 @@ try:
         except Exception:
             return JSONResponse(_offline_prompt_intent(instruction, scene_ctx))
 
-
     @app.get("/digital-twin")
     @app.get("/digital-twin/")
     def digital_twin_page() -> FileResponse:
         """Serve the unified SolarTwin + Luminous Core Digital Twin studio."""
         return FileResponse(BASE_DIR / "index.html")
 
-
     if (BASE_DIR / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(BASE_DIR), html=True), name="static")
 
-    if __name__ == "__main__":
-        import uvicorn
-
-        port = int(os.environ.get("PORT", "8000"))
-        uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
 except BaseException as _startup_exc:  # pragma: no cover
     _startup_error = f"{type(_startup_exc).__name__}: {_startup_exc}"
     _startup_trace = traceback.format_exc()
-    print("SOLARTWIN SERVER STARTUP ERROR:", _startup_trace, file=sys.stderr)
+    print("SOLARTWIN STARTUP ERROR:", _startup_trace, file=sys.stderr)
 
-    async def app(scope, receive, send):  # type: ignore[misc]
-        if scope.get("type") != "http":
-            return
-        payload = json.dumps({
-            "ok": False,
-            "error": _startup_error,
-            "path": scope.get("path", ""),
-            "cwd": os.getcwd(),
-            "files": sorted(os.listdir("."))[:50],
-            "sysPath": sys.path[:8],
-            "traceback": _startup_trace[-1800:],
-        }).encode("utf-8")
-        await send({"type": "http.response.start", "status": 500, "headers": [(b"content-type", b"application/json")]})
-        await send({"type": "http.response.body", "body": payload})
+    @app.api_route("/{full_path:path}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+    def _startup_failed(full_path: str = "") -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "ok": False,
+                "error": _startup_error,
+                "path": full_path,
+                "cwd": os.getcwd(),
+                "files": sorted(os.listdir("."))[:50],
+                "sysPath": sys.path[:8],
+                "traceback": _startup_trace[-1800:],
+            },
+        )
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
