@@ -22,13 +22,11 @@ def test_health_endpoint() -> None:
 
 
 def test_vercel_entrypoint_and_cloud_fallback(monkeypatch) -> None:
-    from api import _server as vercel_server
-    from api.index import app as vercel_app
+    import api.index as vercel_server
 
-    assert vercel_app is vercel_server.app
     monkeypatch.setattr(vercel_server, "LOCAL_AI_AVAILABLE", False)
     monkeypatch.setenv("GEMINI_API_KEY", "")
-    client = TestClient(vercel_app)
+    client = TestClient(vercel_server.app)
     assert client.get("/api/health").json()["localAiAvailable"] is False
     res = client.post(
         "/api/reconstruct",
